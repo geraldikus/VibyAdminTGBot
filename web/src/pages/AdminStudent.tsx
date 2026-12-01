@@ -5,7 +5,8 @@ import { STATUS_LABEL } from '@school/shared';
 import { api } from '../api';
 import { confirmAction, notifyError, notifySuccess } from '../feedback';
 import {
-  Avatar, BalancePill, BottomSheet, Cell, Chip, ErrorBox, IconTile, Section, Segmented, SkeletonList, StatusBadge, dayLabel, todayYmd,
+  Avatar, BalancePill, BottomSheet, Cell, Chip, ErrorBox, IconTile, MonthPicker, Section, Segmented, SkeletonList, StatusBadge,
+  currentMonth, dayLabel, todayYmd,
 } from '../ui';
 import { LessonStateIcon, lessonStateLabel } from '../lessonUi';
 
@@ -15,7 +16,11 @@ const REASON_LABEL: Record<string, string> = {
   lesson_cancel: 'Lesson cancelled',
   lesson_moved: 'Lesson moved',
   manual: 'Manual',
+  type_change: 'Switched to business',
 };
+
+type MonthSummary = { month: string; lessons: number; minutes: number };
+type History = { student: Student; lessons: Lesson[]; balance: BalanceEntry[]; monthSummary?: MonthSummary };
 
 export function AdminStudent() {
   const { id } = useParams();
@@ -23,26 +28,52 @@ export function AdminStudent() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [balance, setBalance] = useState<BalanceEntry[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
+  // Business students are billed per month: their lessons are shown one month at a time.
+  const [month, setMonth] = useState(currentMonth());
+  const [summary, setSummary] = useState<MonthSummary | null>(null);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [custom, setCustom] = useState('');
   const [tab, setTab] = useState<'lessons' | 'balance'>('lessons');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function load() {
-    const [history, t] = await Promise.all([
-      api.get<{ student: Student; lessons: Lesson[]; balance: BalanceEntry[] }>(`/api/admin/students/${id}`),
-      api.get<{ teachers: Teacher[] }>('/api/admin/teachers'),
-    ]);
+  async function fetchHistory(forMonth?: string) {
+    return api.get<History>(`/api/admin/students/${id}${forMonth ? `?month=${forMonth}` : ''}`);
+  }
+
+  function apply(history: History) {
     setStudent(history.student);
     setLessons(history.lessons);
     setBalance(history.balance);
+    setSummary(history.monthSummary ?? null);
+  }
+
+  async function load(forMonth = month) {
+    const [first, t] = await Promise.all([fetchHistory(), api.get<{ teachers: Teacher[] }>('/api/admin/teachers')]);
     setTeachers(t.teachers);
+    apply(first.student.type === 'business' ? await fetchHistory(forMonth) : first);
   }
 
   useEffect(() => {
     load().catch((e: Error) => setError(e.message));
   }, [id]);
+
+  function changeMonth(next: string) {
+    const target = next || currentMonth(); // business view is always one month
+    setMonth(target);
+    fetchHistory(target).then(apply).catch((e: Error) => setError(e.message));
+  }
+
+  async function changeType(type: StudentType) {
+    if (!student || type === student.type) return;
+    const toBusiness = type === 'business';
+    const ok = await confirmAction(toBusiness
+      ? `Make ${student.name} a business client? Lessons will be counted per month${student.balance ? ` and the balance (${student.balance}) will be set to 0` : ''}.`
+      : `Make ${student.name} a subscription student? The status will be “Not paid” until you top up the balance.`);
+    if (!ok) return;
+    await patch({ type }, toBusiness ? 'Now a business client' : 'Now a subscription student');
+    await load().catch((e: Error) => setError(e.message));
+  }
 
   async function patch(body: Record<string, unknown>, success?: string) {
     if (!student || busy) return;
@@ -92,6 +123,8 @@ export function AdminStudent() {
   if (!student) return error ? <ErrorBox error={error} /> : <SkeletonList rows={4} />;
 
   const isSub = student.type === 'subscription';
+  const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const monthCount = summary?.lessons ?? 0;
 
   return (
     <>
@@ -117,6 +150,17 @@ export function AdminStudent() {
         </Section>
       )}
 
+      <Section title="Type" footer={isSub ? 'Prepaid lessons, one is charged per lesson.' : 'No balance: lessons are counted per month for the monthly report.'}>
+        <div style={{ padding: '10px 12px 0' }}>
+          <Segmented<StudentType>
+            value={student.type}
+            options={[['subscription', 'Subscription'], ['business', 'Business']]}
+            onChange={(t) => void changeType(t)}
+          />
+        </div>
+      </Section>
+
+      {isSub && (
       <Section
         title="Status"
         footer={student.status === 'yellow' && student.payment_wait_since
@@ -126,11 +170,12 @@ export function AdminStudent() {
         <div style={{ padding: '10px 12px 0' }}>
           <Segmented<Status>
             value={student.status}
-            options={[['green', 'Paid'], ['yellow', 'Waiting'], ['red', 'Unpaid'], ['blue', 'Business']]}
+            options={[['green', 'Paid'], ['yellow', 'Waiting'], ['red', 'Not paid']]}
             onChange={(s) => void patch({ status: s }, `Status: ${STATUS_LABEL[s]}`)}
           />
         </div>
       </Section>
+      )}
 
       <Section title="Details" padded>
         <div className="form-fields">
@@ -142,16 +187,36 @@ export function AdminStudent() {
           <select value={student.teacher_id} disabled={busy} onChange={(e) => void patch({ teacher_id: e.target.value }, 'Teacher updated')}>
             {teachers.map((t) => <option key={t.teacher_id} value={t.teacher_id}>{t.name}{t.active ? '' : ' (inactive)'}</option>)}
           </select>
-          <label>Type</label>
-          <select value={student.type} disabled={busy} onChange={(e) => void patch({ type: e.target.value as StudentType }, 'Type updated')}>
-            <option value="subscription">Subscription</option>
-            <option value="business">Business</option>
-          </select>
           <label>Notes</label>
           <textarea defaultValue={student.notes} placeholder="Visible to admins only" onBlur={(e) => { if (e.target.value !== student.notes) void patch({ notes: e.target.value }, 'Notes saved'); }} />
         </div>
       </Section>
 
+      {!isSub && (
+        <>
+          <MonthPicker month={month} onChange={changeMonth} />
+          <Section footer="The monthly report for business clients is sent on the 1st and counts lessons with a photo (done).">
+            <Cell
+              before={<IconTile name="lessons" color="var(--c-blue)" />}
+              title={`${monthCount} ${monthCount === 1 ? 'lesson' : 'lessons'} ${month === currentMonth() ? 'this month' : `in ${monthLabel}`}`}
+              subtitle={summary ? `${summary.minutes} min` : undefined}
+            />
+            {lessons.map((l) => (
+              <Cell
+                key={l.lesson_id}
+                before={<LessonStateIcon state={l.state} />}
+                title={`${dayLabel(l.lesson_date)} · ${l.duration_min} min`}
+                subtitle={[lessonStateLabel(l.state), l.teacher_name].join(' · ')}
+                dimmed={l.state === 'cancelled'}
+                after={l.photo_link ? <a href={l.photo_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Photo</a> : undefined}
+              />
+            ))}
+            {!lessons.length && <Cell title={<span className="muted">No lessons in {monthLabel}</span>} />}
+          </Section>
+        </>
+      )}
+
+      {isSub && (<>
       <Segmented<'lessons' | 'balance'>
         value={tab}
         options={[['lessons', `Lessons · ${lessons.length}`], ['balance', `Balance history · ${balance.length}`]]}
@@ -190,6 +255,7 @@ export function AdminStudent() {
           {!balance.length && <Cell title={<span className="muted">No balance changes yet</span>} />}
         </Section>
       )}
+      </>)}
 
       <Section>
         <Cell

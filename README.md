@@ -56,7 +56,7 @@ a small database on top of Sheets.
 
 **For the admin**
 - Dashboard with tappable counters: unpaid, waiting for payment, balance ≤ 0, lessons without a photo.
-- Student cards: status, top-ups, full lesson and balance history.
+- Student cards: status, top-ups, full lesson and balance history; for business clients, lessons per month with a month picker.
 - Lessons by day with a month filter and pagination; edit, move or cancel with a bottom sheet.
 - Approve teachers, monthly business-client report, one-tap Excel backup to the chat.
 - Settings screen: reminder timings, edit window, how far back lessons can be marked.
@@ -135,13 +135,14 @@ regardless of the sheet locale and checking that every balance equals the sum of
 npm test
 ```
 
-54 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
+62 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
 
 - the same `client_id` twice → one lesson;
 - two simultaneous photo confirmations → one charge, duplicate post deleted;
 - repeated cancellation → one refund; moving a lesson → balances shift once;
 - overlapping reminder runs → one message;
 - payment reminder: due after N calendar days, repeats every N days, stops when the status changes, off at 0;
+- switching a student between subscription and business keeps balance, status and the balance log consistent;
 - business report rebuilt → no duplicates, late lessons counted in their month;
 - Telegram `initData` signature (valid, tampered, expired), role checks, webhook secret.
 

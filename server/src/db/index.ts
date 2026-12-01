@@ -147,6 +147,21 @@ const MIGRATIONS: string[] = [
     WHERE student_id = NEW.student_id;
   END;
   `,
+  // v3: "business" is decided by the type only (status follows it), and data cleanup.
+  `
+  -- Report rows from the Sheets import whose month was stored as a spreadsheet serial number.
+  DELETE FROM business_reports WHERE month NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]';
+
+  -- Business students have no balance: zero it with a log entry, so the balance still equals the log.
+  INSERT INTO balance_log (entry_id, created_at, student_id, student_name, change, balance_after, reason, lesson_id, "by")
+  SELECT lower(hex(randomblob(16))), datetime('now', '+3 hours'), student_id, name, -balance, 0, 'type_change', '', 'system'
+  FROM students WHERE type = 'business' AND balance <> 0;
+  UPDATE students SET balance = 0 WHERE type = 'business' AND balance <> 0;
+
+  UPDATE students SET status = 'blue' WHERE type = 'business' AND status <> 'blue';
+  UPDATE students SET status = CASE WHEN balance > 0 THEN 'green' ELSE 'red' END
+  WHERE type = 'subscription' AND status = 'blue';
+  `,
 ];
 
 function migrate() {

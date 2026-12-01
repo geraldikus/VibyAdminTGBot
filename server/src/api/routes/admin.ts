@@ -8,6 +8,7 @@ import {
   updateTeacherSchema,
 } from '@school/shared';
 import { requireRole } from '../auth.js';
+import { httpError } from '../../errors.js';
 import { mirrorEnabled, mirrorToSheets } from '../../services/sheetsMirror.js';
 import { sendExcelBackup } from '../../services/export.js';
 import { getDashboard, generateBusinessReport, listBusinessReports } from '../../services/reports.js';
@@ -17,6 +18,8 @@ import { cancelLesson, editLesson, listLessonsPage, remainingEditSeconds } from 
 import { topUpBalance } from '../../services/balance.js';
 import { getSettings, updateSettings } from '../../services/settings.js';
 import { getPhotoChannelId } from '../../services/notify.js';
+
+const reply400 = (message: string) => { throw httpError(message, 400); };
 
 export async function registerAdminRoutes(app: FastifyInstance) {
   const admin = { preHandler: requireRole('admin') };
@@ -64,7 +67,11 @@ export async function registerAdminRoutes(app: FastifyInstance) {
 
   app.get('/api/admin/students/:id', admin, async (request) => {
     const { id } = request.params as { id: string };
-    return getStudentHistory(id);
+    const { month } = request.query as { month?: string };
+    if (month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return reply400('month must be YYYY-MM');
+    }
+    return getStudentHistory(id, month);
   });
 
   app.patch('/api/admin/students/:id', admin, async (request) => {

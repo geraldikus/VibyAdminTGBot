@@ -165,12 +165,12 @@ export function AdminStudents() {
             <Chip active={form.type === 'subscription'} onClick={() => setForm({ ...form, type: 'subscription', status: 'green' })}>Subscription</Chip>
             <Chip active={form.type === 'business'} onClick={() => setForm({ ...form, type: 'business', status: 'blue' })}>Business</Chip>
           </div>
-          <label>Status</label>
-          <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as Status })}>
-            {(['green', 'yellow', 'red', 'blue'] as Status[]).map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
-          </select>
           {form.type === 'subscription' && (
             <>
+              <label>Status</label>
+              <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as Status })}>
+                {(['green', 'yellow', 'red'] as Status[]).map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
+              </select>
               <label>Starting balance, lessons</label>
               <input inputMode="numeric" value={form.balance} onChange={(e) => setForm({ ...form, balance: e.target.value })} />
             </>

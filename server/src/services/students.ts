@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BalanceEntry, CreateStudentInput, Lesson, Student, UpdateStudentInput } from '@school/shared';
-import { nowIso } from '../time.js';
+import { monthBounds, nowIso } from '../time.js';
 import { db, tx } from '../db/index.js';
 import { findStudentRow, findTeacherRow, toStudent } from '../db/rows.js';
 import { httpError } from '../errors.js';
@@ -37,6 +37,21 @@ export async function getStudent(studentId: string): Promise<Student> {
   return student;
 }
 
+/**
+ * "Business" is decided by the type only. A business student always has the "Business client"
+ * status; a subscription student can't have it (it used to be possible and caused mix-ups).
+ */
+export function statusForType(type: Student['type'], status: Student['status']): Student['status'] {
+  if (type === 'business') return 'blue';
+  if (status === 'blue') throw httpError('“Business client” status needs the Business type', 400);
+  return status;
+}
+
+const typeChangeLogStmt = db.prepare(
+  `INSERT INTO balance_log (entry_id, created_at, student_id, student_name, change, balance_after, reason, lesson_id, "by")
+   VALUES (@entry_id, @created_at, @student_id, @student_name, @change, 0, 'type_change', '', @by)`,
+);
+
 const insertStudentStmt = db.prepare(
   `INSERT INTO students (student_id, name, contact, teacher_id, teacher_name, type, status, balance, notes, active, created_at, updated_at,
      payment_wait_since, payment_reminded_at)
@@ -48,6 +63,7 @@ export async function createStudent(input: CreateStudentInput, by: string): Prom
   return tx(() => {
     const teacher = findTeacherRow(input.teacher_id);
     if (!teacher) throw httpError('Teacher not found', 400);
+    const status = statusForType(input.type, input.status);
     const now = nowIso();
     const student: Student = {
       student_id: randomUUID(),
@@ -56,13 +72,13 @@ export async function createStudent(input: CreateStudentInput, by: string): Prom
       teacher_id: teacher.teacher_id,
       teacher_name: teacher.name,
       type: input.type,
-      status: input.status,
+      status,
       balance: input.type === 'business' ? 0 : input.balance ?? 0,
       notes: input.notes ?? '',
       active: true,
       created_at: now,
       updated_at: now,
-      payment_wait_since: input.status === 'yellow' ? now : '',
+      payment_wait_since: status === 'yellow' ? now : '',
       payment_reminded_at: '',
     };
     const { active: _active, ...columns } = student;
@@ -99,6 +115,19 @@ export async function updateStudent(
       if (patch[key] === undefined) continue;
       next[key] = key === 'name' ? String(patch.name).trim() : patch[key];
     }
+    // Keep type and status consistent (see statusForType).
+    const type = (patch.type ?? current.type) as Student['type'];
+    if (type === 'business') {
+      if (patch.status && patch.status !== 'blue' && !patch.type) {
+        throw httpError('Business students always have the “Business client” status. Change the type first.', 400);
+      }
+      next.status = 'blue';
+    } else if (current.type === 'business' && patch.type === 'subscription') {
+      // Back to a subscription: no lessons paid yet until the admin tops up.
+      next.status = patch.status ? statusForType(type, patch.status) : 'red';
+    } else if (patch.status) {
+      next.status = statusForType(type, patch.status);
+    }
     const changed = Object.entries(next).filter(
       ([field, value]) => String((current as unknown as Record<string, unknown>)[field]) !== String(value),
     );
@@ -107,6 +136,19 @@ export async function updateStudent(
     const params: Record<string, unknown> = { student_id: studentId, updated_at: nowIso() };
     for (const [field, value] of changed) params[field] = typeof value === 'boolean' ? (value ? 1 : 0) : value;
     db.prepare(`UPDATE students SET ${sets}, updated_at = @updated_at WHERE student_id = @student_id`).run(params);
+    // A business student has no balance: zero it with a log entry so the balance still equals the log.
+    if (type === 'business' && current.type !== 'business' && current.balance !== 0) {
+      typeChangeLogStmt.run({
+        entry_id: randomUUID(),
+        created_at: params.updated_at,
+        student_id: studentId,
+        student_name: current.name,
+        change: -current.balance,
+        by,
+      });
+      db.prepare('UPDATE students SET balance = 0 WHERE student_id = ?').run(studentId);
+      changed.push(['balance', 0]);
+    }
     for (const [field, value] of changed) {
       writeAudit({
         entity: 'student',
@@ -123,13 +165,28 @@ export async function updateStudent(
 
 const HISTORY_LIMIT = 200;
 
-export async function getStudentHistory(studentId: string) {
+/**
+ * Student card data. With `month` (YYYY-MM) the lessons are that month's, plus a summary
+ * of done lessons — used for business students, who are billed per month.
+ */
+export async function getStudentHistory(studentId: string, month?: string) {
   const student = await getStudent(studentId);
-  const lessons = db
-    .prepare('SELECT * FROM lessons WHERE student_id = ? ORDER BY created_at DESC LIMIT ?')
-    .all(studentId, HISTORY_LIMIT) as Lesson[];
+  let lessons: Lesson[];
+  let monthSummary: { month: string; lessons: number; minutes: number } | undefined;
+  if (month) {
+    const { start, end } = monthBounds(month);
+    lessons = db
+      .prepare('SELECT * FROM lessons WHERE student_id = ? AND lesson_date BETWEEN ? AND ? ORDER BY lesson_date DESC, created_at DESC')
+      .all(studentId, start, end) as Lesson[];
+    const done = lessons.filter((l) => l.state === 'done');
+    monthSummary = { month, lessons: done.length, minutes: done.reduce((sum, l) => sum + l.duration_min, 0) };
+  } else {
+    lessons = db
+      .prepare('SELECT * FROM lessons WHERE student_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(studentId, HISTORY_LIMIT) as Lesson[];
+  }
   const balance = db
     .prepare('SELECT * FROM balance_log WHERE student_id = ? ORDER BY created_at DESC LIMIT ?')
     .all(studentId, HISTORY_LIMIT) as BalanceEntry[];
-  return { student, lessons, balance };
+  return { student, lessons, balance, monthSummary };
 }

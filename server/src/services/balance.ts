@@ -81,6 +81,7 @@ export async function topUpBalance(studentId: string, amount: number, by: string
   return tx(() => {
     const before = findStudentRow(studentId);
     if (!before) throw httpError('Student not found', 404);
+    if (before.type === 'business') throw httpError('Business students have no balance: lessons are counted per month', 400);
     const { student } = applyBalanceChangeSync({ studentId, change: amount, reason: 'top_up', by });
     writeAudit({
       entity: 'student',
