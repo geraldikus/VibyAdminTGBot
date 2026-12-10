@@ -14,3 +14,4 @@ data
 *.db-wal
 *.db-shm
 deploy/local.env
+CLAUDE.local.md
