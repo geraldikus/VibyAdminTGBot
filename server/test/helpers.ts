@@ -76,6 +76,7 @@ export async function makeStudent(teacherId: string, opts: {
   balance?: number;
   type?: StudentType;
   status?: Status;
+  lessonLength?: number;
 } = {}): Promise<Student> {
   seq++;
   return createStudent({
@@ -85,17 +86,18 @@ export async function makeStudent(teacherId: string, opts: {
     type: opts.type ?? 'subscription',
     status: opts.status ?? 'green',
     balance: opts.balance ?? 0,
+    lesson_length_min: opts.lessonLength ?? 60,
     notes: '',
   }, 'Admin');
 }
 
 /** Creates a lesson and confirms it with a photo (state: done). */
-export async function doneLesson(user: AuthUser, studentId: string, lessonDate = todayYmd()) {
+export async function doneLesson(user: AuthUser, studentId: string, lessonDate = todayYmd(), durationMin = 60) {
   seq++;
   const lesson = await createLesson({
     client_id: `client-${seq}-${Date.now()}`,
     student_id: studentId,
-    duration_min: 60,
+    duration_min: durationMin,
     lesson_date: lessonDate,
     comment: '',
   }, user);

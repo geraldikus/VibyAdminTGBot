@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import type { AppSettings, Student } from '@school/shared';
+import { formatBalance, lessonCharge } from '@school/shared';
 import { api } from '../api';
+import { confirmAction, notifyError, notifySuccess } from '../feedback';
 import { closeApp, haptic } from '../telegram';
 import {
-  Avatar, BalancePill, Chip, ErrorBox, Section, SkeletonList, StatusBadge, minDateYmd, todayYmd, useMainButton,
+  Avatar, BalancePill, Cell, Chip, ErrorBox, Section, SkeletonList, StatusBadge, lessonsWord, minDateYmd, todayYmd,
+  useMainButton,
 } from '../ui';
 
 const PRESETS = [30, 45, 60, 90, 120];
@@ -25,11 +28,37 @@ export function TeacherStudent({ settings }: { settings: AppSettings }) {
 
   useEffect(() => {
     api.get<{ student: Student }>(`/api/teacher/students/${id}`)
-      .then((d) => setStudent(d.student))
+      .then((d) => {
+        setStudent(d.student);
+        // Start from the student's usual lesson length.
+        const usual = d.student.lesson_length_min;
+        if (PRESETS.includes(usual)) setDuration(usual);
+        else { setShowCustom(true); setCustom(String(usual)); }
+      })
       .catch((e: Error) => setError(e.message));
   }, [id]);
 
   const minutes = showCustom ? Number(custom) : duration;
+
+  async function finishSubscription() {
+    if (!student || busy) return;
+    const left = student.balance > 0 ? ` ${formatBalance(student.balance)} left on the balance will stay for the admin to settle.` : '';
+    const ok = await confirmAction(`Mark ${student.name}’s subscription as finished? The status will be “Not paid” and the admin will be notified.${left}`);
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await api.post<{ student: Student }>(`/api/teacher/students/${student.student_id}/finish`, {});
+      setStudent(res.student);
+      haptic('success');
+      notifySuccess('Subscription marked as finished');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed';
+      setError(message);
+      notifyError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit() {
     if (!student || busy) return;
@@ -65,6 +94,9 @@ export function TeacherStudent({ settings }: { settings: AppSettings }) {
 
   if (!student) return error ? <ErrorBox error={error} /> : <SkeletonList rows={3} />;
 
+  const isSub = student.type === 'subscription';
+  const charge = isSub && Number.isFinite(minutes) && minutes > 0 ? lessonCharge(minutes, student.lesson_length_min) : 0;
+
   return (
     <>
       <div className="profile">
@@ -80,7 +112,13 @@ export function TeacherStudent({ settings }: { settings: AppSettings }) {
         <div className="banner red">You can still mark the lesson. The admin will be notified.</div>
       )}
 
-      <Section title="Duration" padded>
+      <Section
+        title="Duration"
+        padded
+        footer={isSub
+          ? `Lessons are ${student.lesson_length_min} min.${charge ? ` This one uses ${lessonsWord(charge)} of the balance.` : ''}`
+          : undefined}
+      >
           <div className="chip-grid">
             {PRESETS.map((n) => (
               <Chip key={n} active={!showCustom && duration === n} onClick={() => { setDuration(n); setShowCustom(false); }}>
@@ -109,6 +147,12 @@ export function TeacherStudent({ settings }: { settings: AppSettings }) {
         <button className="btn" disabled={busy} onClick={() => void submit()}>
           {busy ? 'Saving…' : `Mark lesson · ${minutes || '—'} min`}
         </button>
+      )}
+
+      {isSub && student.status !== 'red' && (
+        <Section footer="Use this when the student’s package is over, even if a little is left on the balance. The admin is notified.">
+          <Cell tone="destructive" title="Subscription finished" onClick={() => void finishSubscription()} />
+        </Section>
       )}
     </>
   );

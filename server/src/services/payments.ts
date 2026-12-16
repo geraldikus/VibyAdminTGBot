@@ -1,4 +1,5 @@
 import type { Student } from '@school/shared';
+import { formatBalance } from '@school/shared';
 import { db, tx } from '../db/index.js';
 import { readSettings } from '../db/rows.js';
 import { daysBetweenYmd, formatDateTime, formatYmd, prettyDate, todayYmd } from '../time.js';
@@ -59,7 +60,7 @@ export async function processPaymentReminders(now = new Date()): Promise<Waiting
 
     const lines = claimed.map((s) => {
       const waited = waitingDays(s, today);
-      const balance = s.type === 'subscription' ? `, balance ${s.balance}` : '';
+      const balance = s.type === 'subscription' ? `, balance ${formatBalance(s.balance)}` : '';
       return `• ${s.name} — ${s.teacher_name || 'no teacher'}, waiting since `
         + `${prettyDate(s.payment_wait_since.slice(0, 10))} (${waited} ${waited === 1 ? 'day' : 'days'})${balance}`;
     });

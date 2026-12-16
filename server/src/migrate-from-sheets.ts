@@ -182,6 +182,9 @@ async function main() {
     const cols = COLUMNS.Lessons_Log;
     const lStmt = db.prepare(`INSERT INTO lessons (${cols.join(', ')}) VALUES (${cols.map((c) => `@${c}`).join(', ')})`);
     for (const l of lessons) lStmt.run(l);
+    // Sheets has no "charged" column: a counted subscription lesson took 1 lesson (see mapLesson).
+    const setCharged = db.prepare('UPDATE lessons SET charged = ? WHERE lesson_id = ?');
+    for (const l of lessons) setCharged.run(l.charged, l.lesson_id);
 
     const bStmt = db.prepare(`INSERT INTO balance_log (entry_id, created_at, student_id, student_name, change,
       balance_after, reason, lesson_id, "by") VALUES (@entry_id, @created_at, @student_id, @student_name, @change,

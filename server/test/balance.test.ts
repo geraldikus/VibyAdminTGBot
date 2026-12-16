@@ -13,8 +13,16 @@ describe('statusAfterBalance', () => {
     expect(statusAfterBalance(sub('yellow'), -2, -1)).toBe('red');
   });
 
-  it('clears red when a positive change brings the balance above zero', () => {
-    expect(statusAfterBalance(sub('red'), 8, 8)).toBe('green');
+  it('clears red on a top-up that brings the balance above zero', () => {
+    expect(statusAfterBalance(sub('red'), 8, 8, 'top_up')).toBe('green');
+  });
+
+  it('clears red on a refund only when red came from running out', () => {
+    const ranOut = { ...sub('red'), balance: 0 } as Student;
+    const closedWithLeftover = { ...sub('red'), balance: 0.25 } as Student;
+    expect(statusAfterBalance(ranOut, 1, 1, 'lesson_cancel')).toBe('green');
+    expect(statusAfterBalance(closedWithLeftover, 1.25, 1, 'lesson_cancel')).toBe('red');
+    expect(statusAfterBalance(closedWithLeftover, 8.25, 8, 'top_up')).toBe('green');
   });
 
   it('keeps a manually set status otherwise', () => {

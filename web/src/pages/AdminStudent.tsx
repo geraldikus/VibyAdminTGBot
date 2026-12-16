@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import type { BalanceEntry, Lesson, Status, Student, StudentType, Teacher } from '@school/shared';
-import { STATUS_LABEL } from '@school/shared';
+import { LESSON_LENGTH_LIMITS, STATUS_LABEL, formatBalance } from '@school/shared';
 import { api } from '../api';
 import { confirmAction, notifyError, notifySuccess } from '../feedback';
 import {
   Avatar, BalancePill, BottomSheet, Cell, Chip, ErrorBox, IconTile, MonthPicker, Section, Segmented, SkeletonList, StatusBadge,
-  currentMonth, dayLabel, todayYmd,
+  currentMonth, dayLabel, lessonsWord, parseAmount, todayYmd,
 } from '../ui';
 import { LessonStateIcon, lessonStateLabel } from '../lessonUi';
 
@@ -15,7 +15,9 @@ const REASON_LABEL: Record<string, string> = {
   lesson: 'Lesson',
   lesson_cancel: 'Lesson cancelled',
   lesson_moved: 'Lesson moved',
+  lesson_edit: 'Lesson duration changed',
   manual: 'Manual',
+  reset: 'Reset to 0',
   type_change: 'Switched to business',
 };
 
@@ -33,6 +35,7 @@ export function AdminStudent() {
   const [summary, setSummary] = useState<MonthSummary | null>(null);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [custom, setCustom] = useState('');
+  const [negative, setNegative] = useState(false);
   const [tab, setTab] = useState<'lessons' | 'balance'>('lessons');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -68,7 +71,7 @@ export function AdminStudent() {
     if (!student || type === student.type) return;
     const toBusiness = type === 'business';
     const ok = await confirmAction(toBusiness
-      ? `Make ${student.name} a business client? Lessons will be counted per month${student.balance ? ` and the balance (${student.balance}) will be set to 0` : ''}.`
+      ? `Make ${student.name} a business client? Lessons will be counted per month${student.balance ? ` and the balance (${formatBalance(student.balance)}) will be set to 0` : ''}.`
       : `Make ${student.name} a subscription student? The status will be “Not paid” until you top up the balance.`);
     if (!ok) return;
     await patch({ type }, toBusiness ? 'Now a business client' : 'Now a subscription student');
@@ -100,7 +103,8 @@ export function AdminStudent() {
       await load();
       setTopUpOpen(false);
       setCustom('');
-      notifySuccess(`Balance: ${res.student.balance}`);
+      setNegative(false);
+      notifySuccess(`Balance: ${formatBalance(res.student.balance)}`);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed';
       setError(message);
@@ -108,6 +112,37 @@ export function AdminStudent() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function resetToZero() {
+    if (!student || busy) return;
+    const ok = await confirmAction(
+      `Reset ${student.name}’s balance from ${formatBalance(student.balance)} to 0? The status will be “Not paid”.`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await api.post(`/api/admin/students/${student.student_id}/balance/reset`, {});
+      await load();
+      notifySuccess('Balance reset to 0');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed';
+      setError(message);
+      notifyError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function saveLessonLength(text: string) {
+    if (!student) return;
+    const minutes = Number(text);
+    if (minutes === student.lesson_length_min) return;
+    if (!Number.isInteger(minutes) || minutes < LESSON_LENGTH_LIMITS.min || minutes > LESSON_LENGTH_LIMITS.max) {
+      notifyError(`Lesson length: whole minutes from ${LESSON_LENGTH_LIMITS.min} to ${LESSON_LENGTH_LIMITS.max}`);
+      return;
+    }
+    void patch({ lesson_length_min: minutes }, `Lesson length: ${minutes} min`);
   }
 
   async function toggleArchive() {
@@ -125,6 +160,8 @@ export function AdminStudent() {
   const isSub = student.type === 'subscription';
   const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const monthCount = summary?.lessons ?? 0;
+  const customAmount = parseAmount(custom) * (negative ? -1 : 1);
+  const customValid = Number.isFinite(customAmount) && customAmount !== 0;
 
   return (
     <>
@@ -144,13 +181,18 @@ export function AdminStudent() {
           <Cell
             before={<IconTile name="wallet" color="#af52de" />}
             title="Lessons left"
-            after={<b className="num" style={{ color: 'var(--text)', fontSize: 17 }}>{student.balance}</b>}
+            after={<b className="num" style={{ color: 'var(--text)', fontSize: 17 }}>{formatBalance(student.balance)}</b>}
           />
           <Cell tone="accent" title="Top up balance" onClick={() => setTopUpOpen(true)} chevron />
+          {student.balance !== 0 && (
+            <Cell tone="destructive" title="Reset balance to 0" onClick={() => void resetToZero()} />
+          )}
         </Section>
       )}
 
-      <Section title="Type" footer={isSub ? 'Prepaid lessons, one is charged per lesson.' : 'No balance: lessons are counted per month for the monthly report.'}>
+      <Section title="Type" footer={isSub
+        ? `Prepaid lessons. A lesson is charged by its duration: ${student.lesson_length_min} min = 1 lesson, ${student.lesson_length_min / 2} min = 0.5.`
+        : 'No balance: lessons are counted per month for the monthly report.'}>
         <div style={{ padding: '10px 12px 0' }}>
           <Segmented<StudentType>
             value={student.type}
@@ -183,6 +225,13 @@ export function AdminStudent() {
           <input defaultValue={student.name} onBlur={(e) => { if (e.target.value.trim() && e.target.value !== student.name) void patch({ name: e.target.value }, 'Name saved'); }} />
           <label>Contact</label>
           <input defaultValue={student.contact} placeholder="Phone, @username…" onBlur={(e) => { if (e.target.value !== student.contact) void patch({ contact: e.target.value }, 'Contact saved'); }} />
+          {isSub && (
+            <>
+              <label>Lesson length, min</label>
+              <input key={student.lesson_length_min} inputMode="numeric" defaultValue={student.lesson_length_min}
+                onBlur={(e) => saveLessonLength(e.target.value)} />
+            </>
+          )}
           <label>Teacher</label>
           <select value={student.teacher_id} disabled={busy} onChange={(e) => void patch({ teacher_id: e.target.value }, 'Teacher updated')}>
             {teachers.map((t) => <option key={t.teacher_id} value={t.teacher_id}>{t.name}{t.active ? '' : ' (inactive)'}</option>)}
@@ -229,7 +278,11 @@ export function AdminStudent() {
               key={l.lesson_id}
               before={<LessonStateIcon state={l.state} />}
               title={`${dayLabel(l.lesson_date)} · ${l.duration_min} min`}
-              subtitle={[lessonStateLabel(l.state), l.teacher_name].join(' · ')}
+              subtitle={[
+                lessonStateLabel(l.state),
+                l.teacher_name,
+                l.state === 'done' && l.charged ? `−${lessonsWord(l.charged)}` : '',
+              ].filter(Boolean).join(' · ')}
               dimmed={l.state === 'cancelled'}
               after={l.photo_link ? <a href={l.photo_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Photo</a> : undefined}
             />
@@ -246,8 +299,8 @@ export function AdminStudent() {
               subtitle={`${b.created_at.slice(0, 16)} · ${b.by}`}
               after={
                 <span className="num" style={{ textAlign: 'right' }}>
-                  <b style={{ color: b.change > 0 ? 'var(--c-green)' : 'var(--text)' }}>{b.change > 0 ? `+${b.change}` : b.change}</b>
-                  <span className="small"> → {b.balance_after}</span>
+                  <b style={{ color: b.change > 0 ? 'var(--c-green)' : 'var(--text)' }}>{b.change > 0 ? '+' : ''}{formatBalance(b.change)}</b>
+                  <span className="small"> → {formatBalance(b.balance_after)}</span>
                 </span>
               }
             />
@@ -269,12 +322,16 @@ export function AdminStudent() {
         <div className="chip-grid">
           {[4, 8, 12].map((n) => <Chip key={n} disabled={busy} onClick={() => void topUp(n)}>+{n}</Chip>)}
         </div>
-        <label>Other amount (can be negative to correct)</label>
-        <div className="btn-row tight">
-          <input inputMode="numeric" value={custom} placeholder="e.g. 6 or -1" onChange={(e) => setCustom(e.target.value)} />
-          <button className="btn" style={{ width: 'auto' }} disabled={busy || !Number(custom)} onClick={() => void topUp(Number(custom))}>Apply</button>
+        <label>Other amount (lessons, can be fractional, e.g. 0.5)</label>
+        <div className="btn-row amount">
+          <button className="btn secondary" style={{ padding: 0, fontSize: 20 }} aria-label="Toggle add or subtract"
+            onClick={() => setNegative(!negative)}>{negative ? '−' : '+'}</button>
+          <input inputMode="decimal" value={custom} placeholder="e.g. 6 or 0.5" onChange={(e) => setCustom(e.target.value)} />
+          <button className="btn" style={{ width: 'auto' }} disabled={busy || !customValid} onClick={() => void topUp(customAmount)}>Apply</button>
         </div>
-        <p className="small" style={{ marginTop: 12 }}>Current balance: {student.balance}. A positive top-up clears the red status.</p>
+        <p className="small" style={{ marginTop: 12 }}>
+          Current balance: {formatBalance(student.balance)}. Tap +/− to add or subtract. A positive top-up clears the red status.
+        </p>
       </BottomSheet>
     </>
   );

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { BalanceEntry, CreateStudentInput, Lesson, Student, UpdateStudentInput } from '@school/shared';
+import type { AuthUser, BalanceEntry, CreateStudentInput, Lesson, Student, UpdateStudentInput } from '@school/shared';
+import { DEFAULT_LESSON_LENGTH_MIN, roundBalance } from '@school/shared';
 import { monthBounds, nowIso } from '../time.js';
 import { db, tx } from '../db/index.js';
 import { findStudentRow, findTeacherRow, toStudent } from '../db/rows.js';
@@ -53,10 +54,10 @@ const typeChangeLogStmt = db.prepare(
 );
 
 const insertStudentStmt = db.prepare(
-  `INSERT INTO students (student_id, name, contact, teacher_id, teacher_name, type, status, balance, notes, active, created_at, updated_at,
-     payment_wait_since, payment_reminded_at)
-   VALUES (@student_id, @name, @contact, @teacher_id, @teacher_name, @type, @status, @balance, @notes, 1, @created_at, @updated_at,
-     @payment_wait_since, @payment_reminded_at)`,
+  `INSERT INTO students (student_id, name, contact, teacher_id, teacher_name, type, status, balance, lesson_length_min, notes,
+     active, created_at, updated_at, payment_wait_since, payment_reminded_at)
+   VALUES (@student_id, @name, @contact, @teacher_id, @teacher_name, @type, @status, @balance, @lesson_length_min, @notes,
+     1, @created_at, @updated_at, @payment_wait_since, @payment_reminded_at)`,
 );
 
 export async function createStudent(input: CreateStudentInput, by: string): Promise<Student> {
@@ -73,7 +74,8 @@ export async function createStudent(input: CreateStudentInput, by: string): Prom
       teacher_name: teacher.name,
       type: input.type,
       status,
-      balance: input.type === 'business' ? 0 : input.balance ?? 0,
+      balance: input.type === 'business' ? 0 : roundBalance(input.balance ?? 0),
+      lesson_length_min: input.lesson_length_min ?? DEFAULT_LESSON_LENGTH_MIN,
       notes: input.notes ?? '',
       active: true,
       created_at: now,
@@ -94,7 +96,7 @@ export async function createStudent(input: CreateStudentInput, by: string): Prom
   });
 }
 
-const EDITABLE: Array<keyof UpdateStudentInput> = ['name', 'contact', 'type', 'status', 'notes', 'active'];
+const EDITABLE: Array<keyof UpdateStudentInput> = ['name', 'contact', 'type', 'status', 'lesson_length_min', 'notes', 'active'];
 
 export async function updateStudent(
   studentId: string,
@@ -160,6 +162,33 @@ export async function updateStudent(
       });
     }
     return findStudentRow(studentId)!;
+  });
+}
+
+/**
+ * A teacher says the subscription is over: the student goes to "Not paid" even if a little is
+ * left on the balance (e.g. 0.23 after short lessons). The balance is not touched; the admin
+ * decides whether to reset it. Only the admin can set "Paid" again.
+ * Returns `changed: false` when the student was already "Not paid".
+ */
+export function finishSubscription(studentId: string, user: AuthUser): { student: Student; changed: boolean } {
+  return tx(() => {
+    const current = findStudentRow(studentId);
+    if (!current) throw httpError('Student not found', 404);
+    if (user.role === 'teacher' && current.teacher_id !== user.teacherId) throw httpError('Forbidden', 403);
+    if (!current.active) throw httpError('Student is archived', 400);
+    if (current.type !== 'subscription') throw httpError('Only subscription students have a subscription to finish', 400);
+    if (current.status === 'red') return { student: current, changed: false };
+    db.prepare("UPDATE students SET status = 'red', updated_at = ? WHERE student_id = ?").run(nowIso(), studentId);
+    writeAudit({
+      entity: 'student',
+      entity_id: studentId,
+      field: 'status',
+      old_value: current.status,
+      new_value: 'red',
+      by: user.name,
+    });
+    return { student: findStudentRow(studentId)!, changed: true };
   });
 }
 

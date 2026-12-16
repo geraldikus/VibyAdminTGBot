@@ -28,6 +28,7 @@ const { approveTeacher, upsertPendingTeacher } = await import('./services/teache
 const { createStudent } = await import('./services/students.js');
 const { applyBalanceChangeSync } = await import('./services/balance.js');
 const { generateBusinessReport } = await import('./services/reports.js');
+const { lessonCharge } = await import('@school/shared');
 const { formatDateTime, formatYmd, previousMonth } = await import('./time.js');
 type Teacher = import('@school/shared').Teacher;
 type Student = import('@school/shared').Student;
@@ -44,10 +45,10 @@ const TEACHERS = [
   { telegramId: '1003', name: 'Sofia Lind', username: 'sofia_lind' },
 ];
 
-type Seed = { name: string; teacher: number; type?: 'subscription' | 'business'; status: 'green' | 'yellow' | 'red' | 'blue'; balance: number; contact: string };
+type Seed = { name: string; teacher: number; type?: 'subscription' | 'business'; status: 'green' | 'yellow' | 'red' | 'blue'; balance: number; contact: string; length?: number };
 const STUDENTS: Seed[] = [
   { name: 'Olivia Brown', teacher: 0, status: 'green', balance: 7, contact: '@olivia_b' },
-  { name: 'Liam Novak', teacher: 0, status: 'green', balance: 2, contact: '+358 40 123 4567' },
+  { name: 'Liam Novak', teacher: 0, status: 'green', balance: 2.5, contact: '+358 40 123 4567', length: 45 },
   { name: 'Ava Martinez', teacher: 0, status: 'yellow', balance: 1, contact: '@ava_m' },
   { name: 'Noah Kim', teacher: 0, status: 'red', balance: 0, contact: '@noahkim' },
   { name: 'Mia Laine', teacher: 1, status: 'green', balance: 11, contact: '@mia_laine' },
@@ -55,7 +56,7 @@ const STUDENTS: Seed[] = [
   { name: 'Isla Moreau', teacher: 1, status: 'yellow', balance: 0, contact: '@isla' },
   { name: 'Northwind Logistics', teacher: 1, type: 'business', status: 'blue', balance: 0, contact: 'hr@northwind.example' },
   { name: 'Leo Virtanen', teacher: 2, status: 'green', balance: 9, contact: '@leo_v' },
-  { name: 'Ella Novotná', teacher: 2, status: 'green', balance: 3, contact: '@ella_n' },
+  { name: 'Ella Novotná', teacher: 2, status: 'green', balance: 3.25, contact: '@ella_n', length: 30 },
   { name: 'Aurora Studio', teacher: 2, type: 'business', status: 'blue', balance: 0, contact: 'team@aurora.example' },
   { name: 'Hugo Salo', teacher: 2, status: 'red', balance: -1, contact: '@hugo_s' },
 ];
@@ -91,6 +92,7 @@ for (const s of STUDENTS) {
       type: s.type ?? 'subscription',
       status: s.status,
       balance: 0,
+      lesson_length_min: s.length ?? 60,
       notes: s.type === 'business' ? 'Invoiced monthly' : '',
     }, 'Admin'),
   });
@@ -100,10 +102,10 @@ for (const s of STUDENTS) {
 const insertLesson = db.prepare(`
   INSERT INTO lessons (lesson_id, created_at, lesson_date, student_id, student_name, teacher_id, teacher_name,
     duration_min, student_type, status_at_lesson, state, photo_link, photo_file_id, photo_message_id,
-    balance_after, comment, confirmed_at, reminder_sent, admin_alerted, cancelled_at, cancelled_by)
+    balance_after, charged, comment, confirmed_at, reminder_sent, admin_alerted, cancelled_at, cancelled_by)
   VALUES (@lesson_id, @created_at, @lesson_date, @student_id, @student_name, @teacher_id, @teacher_name,
     @duration_min, @student_type, @status_at_lesson, @state, @photo_link, '', @photo_message_id,
-    @balance_after, @comment, @confirmed_at, '', '', @cancelled_at, @cancelled_by)`);
+    @balance_after, @charged, @comment, @confirmed_at, '', '', @cancelled_at, @cancelled_by)`);
 
 let message = 1000;
 let n = 0;
@@ -119,17 +121,21 @@ tx(() => {
       const day = Math.round((i * 49) / count) - 1;
       const at = daysAgo(Math.max(day, 0), 9 + (n % 9), (n * 7) % 60);
       const cancelled = n % 17 === 0;
-      if (isSub && paidBefore === 0) {
+      const duration = DURATIONS[n % DURATIONS.length];
+      if (isSub && paidBefore <= 0) {
         // Top up a package of 8 whenever it runs out, like a real school.
         applyBalanceChangeSync({ studentId: row.student_id, change: 8, reason: 'top_up', by: 'Admin' });
         paidBefore = 8;
       }
       let balanceAfter = '';
+      let charged = 0;
       if (!cancelled && isSub) {
-        balanceAfter = String(applyBalanceChangeSync({
-          studentId: row.student_id, change: -1, reason: 'lesson', by: teacher.name,
-        }).balanceAfter);
-        paidBefore--;
+        const res = applyBalanceChangeSync({
+          studentId: row.student_id, change: -lessonCharge(duration, row.lesson_length_min), reason: 'lesson', by: teacher.name,
+        });
+        balanceAfter = String(res.balanceAfter);
+        charged = -res.change;
+        paidBefore -= charged;
       }
       message++;
       insertLesson.run({
@@ -140,13 +146,14 @@ tx(() => {
         student_name: row.name,
         teacher_id: teacher.teacher_id,
         teacher_name: teacher.name,
-        duration_min: DURATIONS[n % DURATIONS.length],
+        duration_min: duration,
         student_type: row.type,
         status_at_lesson: row.status,
         state: cancelled ? 'cancelled' : 'done',
         photo_link: `https://t.me/c/1234567890/${message}`,
         photo_message_id: String(message),
         balance_after: balanceAfter,
+        charged,
         comment: COMMENTS[n % COMMENTS.length],
         confirmed_at: formatDateTime(new Date(at.getTime() + 3 * 60_000)),
         cancelled_at: cancelled ? formatDateTime(new Date(at.getTime() + 60 * 60_000)) : '',
@@ -188,6 +195,7 @@ tx(() => {
       photo_link: '',
       photo_message_id: '',
       balance_after: '',
+      charged: 0,
       comment: '',
       confirmed_at: '',
       cancelled_at: '',

@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { STATUS_LABEL, createLessonSchema, editLessonSchema, teacherCreateStudentSchema } from '@school/shared';
-import { createStudent, listStudents, getStudent } from '../../services/students.js';
+import {
+  STATUS_LABEL, createLessonSchema, editLessonSchema, formatBalance, teacherCreateStudentSchema,
+} from '@school/shared';
+import { createStudent, finishSubscription, listStudents, getStudent } from '../../services/students.js';
 import { notifyAdmins } from '../../services/notify.js';
 import {
   createLesson,
@@ -35,7 +37,8 @@ export async function registerTeacherRoutes(app: FastifyInstance) {
         student.name,
         student.type === 'business' ? 'Business' : 'Subscription',
         STATUS_LABEL[student.status],
-        student.type === 'subscription' ? `balance ${student.balance}` : '',
+        student.type === 'subscription' ? `balance ${formatBalance(student.balance)}` : '',
+        student.type === 'subscription' ? `${student.lesson_length_min} min lessons` : '',
       ].filter(Boolean).join(' · '),
       student.contact ? `Contact: ${student.contact}` : '',
       student.type === 'subscription' && student.balance > 0 ? 'Check the payment: balance was set by the teacher' : '',
@@ -49,6 +52,22 @@ export async function registerTeacherRoutes(app: FastifyInstance) {
     const student = await getStudent(id);
     if (request.authUser.role === 'teacher' && student.teacher_id !== request.authUser.teacherId) {
       throw Object.assign(new Error('Forbidden'), { statusCode: 403 });
+    }
+    return { student };
+  });
+
+  // Teacher says the subscription is over: the student goes to "Not paid", the balance stays.
+  app.post('/api/teacher/students/:id/finish', { preHandler: requireRole('teacher') }, async (request) => {
+    const { id } = request.params as { id: string };
+    const user = request.authUser;
+    const { student, changed } = finishSubscription(id, user);
+    if (changed) {
+      await notifyAdmins(
+        `Teacher ${user.name} marked the subscription as finished\n${student.name} · now ${STATUS_LABEL[student.status]}`
+          + `\nBalance left: ${formatBalance(student.balance)}`
+          + (student.balance !== 0 ? '\nYou can reset it to 0 in the student card.' : ''),
+        { studentId: student.student_id },
+      );
     }
     return { student };
   });

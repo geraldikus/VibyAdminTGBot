@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Status, Student } from '@school/shared';
-import { STATUS_LABEL } from '@school/shared';
+import { STATUS_LABEL, formatBalance } from '@school/shared';
 import { registerFeedback } from './feedback';
 import { haptic, inTelegram, tg } from './telegram';
 
@@ -150,7 +150,7 @@ export function BalancePill({ student }: { student: Student }) {
   if (student.type === 'business') return <span className="badge blue">Business</span>;
   const b = student.balance;
   const tone = b <= 0 ? 'red' : b <= 1 ? 'yellow' : '';
-  return <span className={`badge num ${tone}`}>{b} left</span>;
+  return <span className={`badge num ${tone}`}>{formatBalance(b)} left</span>;
 }
 
 /** Most urgent first: red, then low balance, then by name. */
@@ -159,6 +159,17 @@ export function urgency(s: Student) {
   if (s.type === 'subscription' && s.balance <= 1) return 1;
   if (s.status === 'yellow') return 2;
   return 3;
+}
+
+/** Parses a typed number: accepts "0,5" as well as "0.5". NaN when empty or not a number. */
+export function parseAmount(text: string): number {
+  const cleaned = text.trim().replace(',', '.').replace(/^[−–]/, '-');
+  return cleaned === '' ? NaN : Number(cleaned);
+}
+
+/** "0.5 lesson", "1 lesson", "2.25 lessons". */
+export function lessonsWord(value: number): string {
+  return `${formatBalance(value)} ${value === 1 ? 'lesson' : 'lessons'}`;
 }
 
 /* ---------------------------------------------------------------- layout */

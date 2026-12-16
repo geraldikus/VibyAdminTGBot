@@ -162,6 +162,17 @@ const MIGRATIONS: string[] = [
   UPDATE students SET status = CASE WHEN balance > 0 THEN 'green' ELSE 'red' END
   WHERE type = 'subscription' AND status = 'blue';
   `,
+  // v4: lessons charge by duration. Each student has a lesson length; a lesson takes
+  // duration ÷ length off the balance, and the amount is kept on the lesson so a cancel,
+  // move or edit gives back exactly what was taken.
+  `
+  ALTER TABLE students ADD COLUMN lesson_length_min INTEGER NOT NULL DEFAULT 60;
+  ALTER TABLE lessons ADD COLUMN charged REAL NOT NULL DEFAULT 0;
+
+  -- Until v4 every counted subscription lesson took exactly 1 lesson.
+  UPDATE lessons SET charged = 1
+  WHERE state = 'done' AND (balance_after <> '' OR student_type = 'subscription');
+  `,
 ];
 
 function migrate() {

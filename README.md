@@ -53,10 +53,11 @@ a small database on top of Sheets.
 - See their students with a remaining-lessons badge; the most urgent first.
 - Mark a lesson in two taps (native Telegram main button), then send the photo to the bot.
 - Edit or cancel within a short window; add their own students.
+- Mark a subscription as finished: the student goes to "Not paid" even if a fraction of a lesson is left.
 
 **For the admin**
 - Dashboard with tappable counters: unpaid, waiting for payment, balance ≤ 0, lessons without a photo.
-- Student cards: status, top-ups, full lesson and balance history; for business clients, lessons per month with a month picker.
+- Student cards: status, lesson length, top-ups (fractional and negative too), reset of a leftover balance, full lesson and balance history; for business clients, lessons per month with a month picker.
 - Lessons by day with a month filter and pagination; edit, move or cancel with a bottom sheet.
 - Approve teachers, monthly business-client report, one-tap Excel backup to the chat.
 - Settings screen: reminder timings, edit window, how far back lessons can be marked.
@@ -64,6 +65,7 @@ a small database on top of Sheets.
 **Automation**
 - Photo reminders to the teacher and an alert to the admin if the photo never arrives.
 - "Check payment" reminder when a student has been waiting for payment for N days (configurable), repeated until the status changes.
+- Lessons are charged by duration: minutes ÷ the student's lesson length (30 min of a 60-minute package = 0.5), exactly, without rounding. Editing the duration of a counted lesson charges or refunds the difference.
 - Status turns red when a package runs out and back to green after a top-up.
 - Business report on the 1st of the month, rebuilt later if teachers mark last month's lessons late.
 - Nightly database backup on the server; monthly Excel + database copy delivered to Telegram.
@@ -135,11 +137,12 @@ regardless of the sheet locale and checking that every balance equals the sum of
 npm test
 ```
 
-62 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
+79 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
 
 - the same `client_id` twice → one lesson;
 - two simultaneous photo confirmations → one charge, duplicate post deleted;
 - repeated cancellation → one refund; moving a lesson → balances shift once;
+- charging by duration: per-student lesson length, three 20-minute lessons of 60 use up exactly one, edits and moves give back exactly what was taken;
 - overlapping reminder runs → one message;
 - payment reminder: due after N calendar days, repeats every N days, stops when the status changes, off at 0;
 - switching a student between subscription and business keeps balance, status and the balance log consistent;

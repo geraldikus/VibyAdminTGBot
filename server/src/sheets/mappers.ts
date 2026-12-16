@@ -11,7 +11,7 @@ import type {
   StudentType,
   Teacher,
 } from '@school/shared';
-import { DEFAULT_SETTINGS } from '@school/shared';
+import { DEFAULT_LESSON_LENGTH_MIN, DEFAULT_SETTINGS } from '@school/shared';
 
 function bool(value: string): boolean {
   return /^(true|1|yes)$/i.test(value.trim());
@@ -43,6 +43,7 @@ export function mapStudent(row: Record<string, string>): Student {
     type: (row.type || 'subscription') as StudentType,
     status: (row.status || 'green') as Status,
     balance: num(row.balance),
+    lesson_length_min: num(row.lesson_length_min) || DEFAULT_LESSON_LENGTH_MIN,
     notes: row.notes,
     active: row.active === '' ? true : bool(row.active),
     created_at: row.created_at,
@@ -69,6 +70,8 @@ export function mapLesson(row: Record<string, string>): Lesson {
     photo_file_id: row.photo_file_id,
     photo_message_id: row.photo_message_id,
     balance_after: row.balance_after,
+    // Sheets lessons predate charging by duration: a counted subscription lesson took 1.
+    charged: row.state === 'done' && (row.balance_after || (row.student_type || 'subscription') === 'subscription') ? 1 : 0,
     comment: row.comment,
     confirmed_at: row.confirmed_at,
     reminder_sent: row.reminder_sent,

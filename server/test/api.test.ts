@@ -98,7 +98,19 @@ describe('POST /api/teacher/students', () => {
     expect(res.json().student.balance).toBe(0);
   });
 
-  it.each([-1, 201, 2.5])('rejects a starting balance of %s', async (balance) => {
+  it('accepts a fractional starting balance and a lesson length', async () => {
+    const { teacher } = await makeTeacher();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/teacher/students',
+      headers: asTeacher(teacher.telegram_id, teacher.teacher_id),
+      payload: { name: 'Half', type: 'subscription', status: 'green', balance: 7.5, lesson_length_min: 45 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().student).toMatchObject({ balance: 7.5, lesson_length_min: 45 });
+  });
+
+  it.each([-1, 201])('rejects a starting balance of %s', async (balance) => {
     const { teacher } = await makeTeacher();
     const res = await app.inject({
       method: 'POST',
@@ -107,5 +119,30 @@ describe('POST /api/teacher/students', () => {
       payload: { name: 'X', type: 'subscription', status: 'green', balance },
     });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+describe('subscription finished and balance reset', () => {
+  it('teacher finishes the subscription, admin is notified, then the admin resets the leftover', async () => {
+    const { teacher } = await makeTeacher('Kate');
+    const t = asTeacher(teacher.telegram_id, teacher.teacher_id);
+    const created = await app.inject({
+      method: 'POST', url: '/api/teacher/students', headers: t,
+      payload: { name: 'Leftover', type: 'subscription', status: 'green', balance: 0.25 },
+    });
+    const id = created.json().student.student_id;
+    tg.clear();
+
+    const finished = await app.inject({ method: 'POST', url: `/api/teacher/students/${id}/finish`, headers: t });
+    expect(finished.statusCode).toBe(200);
+    expect(finished.json().student).toMatchObject({ status: 'red', balance: 0.25 });
+    const notice = tg.calls.find((c) => c.chatId === '1' && c.text?.includes('subscription as finished'));
+    expect(notice?.text).toContain('Balance left: 0.25');
+
+    // Teachers cannot reset; admins can.
+    expect((await app.inject({ method: 'POST', url: `/api/admin/students/${id}/balance/reset`, headers: t })).statusCode).toBe(403);
+    const reset = await app.inject({ method: 'POST', url: `/api/admin/students/${id}/balance/reset`, headers: asAdmin });
+    expect(reset.statusCode).toBe(200);
+    expect(reset.json().student.balance).toBe(0);
   });
 });

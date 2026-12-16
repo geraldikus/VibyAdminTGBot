@@ -1,7 +1,7 @@
 import type { Api } from 'grammy';
 import { InlineKeyboard } from 'grammy';
 import type { Lesson, Status, Student } from '@school/shared';
-import { STATUS_EMOJI } from '@school/shared';
+import { STATUS_EMOJI, formatBalance } from '@school/shared';
 import { config, isAdmin } from '../config.js';
 import { prettyDate } from '../time.js';
 import { getRawSetting, writeSetting } from './settings.js';
@@ -83,10 +83,11 @@ export function lessonCaption(
     `Student: ${lesson.student_name}`,
     `Teacher: ${lesson.teacher_name}`,
     `Duration: ${lesson.duration_min} min`,
+    lesson.charged && lesson.charged !== 1 ? `Charged: ${formatBalance(lesson.charged)} lesson` : '',
     `Date: ${prettyDate(lesson.lesson_date)}`,
     `Status: ${STATUS_EMOJI[status]} ${status}`,
     `Type: ${lesson.student_type}`,
-    opts?.balanceAfter !== undefined && opts.balanceAfter !== '' ? `Balance after: ${opts.balanceAfter}` : '',
+    opts?.balanceAfter !== undefined && opts.balanceAfter !== '' ? `Balance after: ${formatBalance(opts.balanceAfter)}` : '',
     lesson.comment ? `Comment: ${lesson.comment}` : '',
     `Lesson ID: ${lesson.lesson_id}`,
   ].filter(Boolean).join('\n');
@@ -102,19 +103,19 @@ export async function requestLessonPhoto(telegramId: string, lesson: Lesson) {
 export async function sendLessonAlerts(lesson: Lesson, student: Student, balanceAfter?: number) {
   if (student.status === 'red') {
     await notifyAdmins(
-      `RED student lesson marked\n${lessonCaption(lesson)}\nBalance after: ${balanceAfter ?? student.balance}`,
+      `RED student lesson marked\n${lessonCaption(lesson)}\nBalance after: ${formatBalance(balanceAfter ?? student.balance)}`,
       { studentId: student.student_id },
     );
   }
   if (student.status === 'yellow') {
     await notifyAdmins(
-      `YELLOW student lesson marked\n${lessonCaption(lesson)}\nBalance after: ${balanceAfter ?? student.balance}`,
+      `YELLOW student lesson marked\n${lessonCaption(lesson)}\nBalance after: ${formatBalance(balanceAfter ?? student.balance)}`,
       { studentId: student.student_id },
     );
   }
   if (student.type === 'subscription' && balanceAfter !== undefined && balanceAfter <= 0) {
     await notifyAdmins(
-      `Balance reached ${balanceAfter} for ${student.name}\nTeacher: ${lesson.teacher_name}\nDate: ${prettyDate(lesson.lesson_date)}`,
+      `Balance reached ${formatBalance(balanceAfter)} for ${student.name}\nTeacher: ${lesson.teacher_name}\nDate: ${prettyDate(lesson.lesson_date)}`,
       { studentId: student.student_id },
     );
   }

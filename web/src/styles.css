@@ -208,6 +208,7 @@ label { font-size: 13px; color: var(--hint); display: block; margin: 14px 0 6px;
 .btn:disabled { opacity: .45; transform: none; }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .btn-row.tight { grid-template-columns: 1fr auto; }
+.btn-row.amount { grid-template-columns: 48px 1fr auto; }
 .mt { margin-top: 12px; }
 
 /* ---------- Dashboard tiles ---------- */

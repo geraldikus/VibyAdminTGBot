@@ -17,7 +17,10 @@ export const BALANCE_REASONS = [
   'lesson',
   'lesson_cancel',
   'lesson_moved',
+  'lesson_edit',
   'manual',
+  'reset',
+  'type_change',
 ] as const;
 export type BalanceReason = (typeof BALANCE_REASONS)[number];
 
@@ -39,6 +42,8 @@ export interface Student {
   type: StudentType;
   status: Status;
   balance: number;
+  /** Length of one paid lesson. A lesson charges duration ÷ this (30 min of 60 = 0.5). */
+  lesson_length_min: number;
   notes: string;
   active: boolean;
   created_at: string;
@@ -65,6 +70,8 @@ export interface Lesson {
   photo_file_id: string;
   photo_message_id: string;
   balance_after: string;
+  /** Lessons taken off the balance for this lesson (0 for business or not yet done). */
+  charged: number;
   comment: string;
   confirmed_at: string;
   reminder_sent: string;
@@ -126,6 +133,33 @@ export const DEFAULT_SETTINGS: AppSettings = {
   last_business_report: '',
 };
 
+export const DEFAULT_LESSON_LENGTH_MIN = 60;
+export const LESSON_LENGTH_LIMITS = { min: 5, max: 300 } as const;
+
+/**
+ * Balances are fractional (a 30 min lesson of 60 charges 0.5). Values are kept to 6 decimals so
+ * float noise never piles up, and anything that would show as 0.00 is treated as exactly 0:
+ * three 20-minute lessons of 60 use up exactly one lesson.
+ */
+export function roundBalance(value: number): number {
+  const rounded = Math.round(value * 1e6) / 1e6;
+  return Math.abs(rounded) < 0.005 ? 0 : rounded;
+}
+
+/** Lessons one lesson takes off the balance: its minutes ÷ the student's lesson length, not rounded. */
+export function lessonCharge(durationMin: number, lessonLengthMin: number): number {
+  const length = lessonLengthMin > 0 ? lessonLengthMin : DEFAULT_LESSON_LENGTH_MIN;
+  return Math.round((durationMin / length) * 1e6) / 1e6;
+}
+
+/** For people: at most 2 decimals, no trailing zeros (9.666667 → "9.67", 9.5 → "9.5", 10 → "10"). */
+export function formatBalance(value: number | string): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  const rounded = Math.round(n * 100) / 100;
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+}
+
 export interface AuthUser {
   telegramId: string;
   name: string;
@@ -149,6 +183,8 @@ export const editLessonSchema = z.object({
   comment: z.string().max(500).optional(),
 });
 
+const lessonLength = z.number().int().min(LESSON_LENGTH_LIMITS.min).max(LESSON_LENGTH_LIMITS.max);
+
 export const createStudentSchema = z.object({
   name: z.string().min(1).max(120),
   contact: z.string().max(200).optional().default(''),
@@ -156,12 +192,13 @@ export const createStudentSchema = z.object({
   type: z.enum(STUDENT_TYPES),
   status: z.enum(STATUSES),
   balance: z.number().optional().default(0),
+  lesson_length_min: lessonLength.optional().default(DEFAULT_LESSON_LENGTH_MIN),
   notes: z.string().max(1000).optional().default(''),
 });
 
 /** Teacher adds a student for themself: teacher_id comes from the session, balance is capped. */
 export const teacherCreateStudentSchema = createStudentSchema.omit({ teacher_id: true }).extend({
-  balance: z.number().int().min(0).max(200).optional().default(0),
+  balance: z.number().min(0).max(200).optional().default(0),
 });
 
 export const updateStudentSchema = z.object({
@@ -170,6 +207,7 @@ export const updateStudentSchema = z.object({
   teacher_id: z.string().min(1).optional(),
   type: z.enum(STUDENT_TYPES).optional(),
   status: z.enum(STATUSES).optional(),
+  lesson_length_min: lessonLength.optional(),
   notes: z.string().max(1000).optional(),
   active: z.boolean().optional(),
 });
@@ -213,7 +251,7 @@ export type UpdateSettingsInput = z.infer<typeof updateSettingsSchema>;
 
 export type CreateLessonInput = z.infer<typeof createLessonSchema>;
 export type EditLessonInput = z.infer<typeof editLessonSchema>;
-export type CreateStudentInput = z.infer<typeof createStudentSchema>;
+export type CreateStudentInput = z.input<typeof createStudentSchema>;
 export type UpdateStudentInput = z.infer<typeof updateStudentSchema>;
 export type TeacherCreateStudentInput = z.infer<typeof teacherCreateStudentSchema>;
 

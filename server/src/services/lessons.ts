@@ -1,5 +1,6 @@
 import { InputFile } from 'grammy';
 import type { AuthUser, CreateLessonInput, EditLessonInput, Lesson } from '@school/shared';
+import { lessonCharge, roundBalance } from '@school/shared';
 import { daysBetweenYmd, minutesAgo, monthBounds, nowIso, prettyDate, todayYmd } from '../time.js';
 import { db, tx } from '../db/index.js';
 import { findLessonRow, findStudentRow, findTeacherRow, readSettings } from '../db/rows.js';
@@ -18,6 +19,8 @@ import {
 } from './notify.js';
 
 export const PAGE_SIZE = 50;
+
+const roundTo6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 export interface LessonFilter {
   teacherId?: string;
@@ -84,7 +87,7 @@ const insertLessonStmt = db.prepare(
 
 const LESSON_COLUMNS = new Set<keyof Lesson>([
   'lesson_date', 'student_id', 'student_name', 'duration_min', 'student_type', 'status_at_lesson', 'state',
-  'photo_link', 'photo_file_id', 'photo_message_id', 'balance_after', 'comment', 'confirmed_at',
+  'photo_link', 'photo_file_id', 'photo_message_id', 'balance_after', 'charged', 'comment', 'confirmed_at',
   'reminder_sent', 'admin_alerted', 'cancelled_at', 'cancelled_by',
 ]);
 
@@ -178,10 +181,11 @@ export async function confirmLessonWithPhoto(input: {
   if (current.state !== 'pending_photo') return current;
   const studentBefore = await getStudent(current.student_id);
   const isSub = studentBefore.type === 'subscription';
-  const predictedBalance = isSub ? studentBefore.balance - 1 : studentBefore.balance;
+  const predictedCharge = isSub ? lessonCharge(current.duration_min, studentBefore.lesson_length_min) : 0;
+  const predictedBalance = isSub ? roundBalance(studentBefore.balance - predictedCharge) : studentBefore.balance;
 
   const caption = lessonCaption(current, '', {
-    status: statusAfterBalance(studentBefore, predictedBalance, -1),
+    status: statusAfterBalance(studentBefore, predictedBalance, -predictedCharge, 'lesson'),
     balanceAfter: isSub ? predictedBalance : undefined,
   });
   const api = getApi();
@@ -201,18 +205,21 @@ export async function confirmLessonWithPhoto(input: {
       if (latest.state !== 'pending_photo') return { lesson: latest, applied: false };
       const student = findStudentRow(latest.student_id)!;
       let balanceAfter = '';
+      let charged = 0;
       if (student.type === 'subscription') {
         const res = applyBalanceChangeSync({
           studentId: student.student_id,
-          change: -1,
+          change: -lessonCharge(latest.duration_min, student.lesson_length_min),
           reason: 'lesson',
           lessonId: latest.lesson_id,
           by: latest.teacher_name,
         });
         balanceAfter = String(res.balanceAfter);
+        charged = -res.change;
       }
       updateLessonSync(latest.lesson_id, {
         state: 'done',
+        charged,
         photo_link: link,
         photo_file_id: photoFileId,
         photo_message_id: messageId,
@@ -265,10 +272,10 @@ export async function cancelLesson(lessonId: string, user: AuthUser): Promise<Le
     if (current.state === 'cancelled') return { lesson: current, changed: false };
     if (current.state === 'done') {
       const student = findStudentRow(current.student_id);
-      if (student?.type === 'subscription') {
+      if (student?.type === 'subscription' && current.charged) {
         applyBalanceChangeSync({
           studentId: current.student_id,
-          change: 1,
+          change: current.charged,
           reason: 'lesson_cancel',
           lessonId,
           by: user.name,
@@ -327,6 +334,8 @@ export async function editLesson(lessonId: string, patch: EditLessonInput, user:
     if (patch.lesson_date !== undefined) next.lesson_date = patch.lesson_date;
     if (patch.comment !== undefined) next.comment = patch.comment;
 
+    const duration = patch.duration_min ?? current.duration_min;
+
     // Compared against the row read inside the transaction, so a retried move is a no-op.
     if (patch.student_id && patch.student_id !== current.student_id) {
       const to = findStudentRow(patch.student_id);
@@ -336,21 +345,47 @@ export async function editLesson(lessonId: string, patch: EditLessonInput, user:
       next.student_type = to.type;
       next.status_at_lesson = to.status;
       if (current.state === 'done') {
+        // Give the old student back exactly what was taken, charge the new one by their lesson length.
         const from = findStudentRow(current.student_id);
-        if (from?.type === 'subscription') {
-          applyBalanceChangeSync({ studentId: from.student_id, change: 1, reason: 'lesson_moved', lessonId, by: user.name });
-        }
-        if (to.type === 'subscription') {
-          const { balanceAfter } = applyBalanceChangeSync({
-            studentId: to.student_id,
-            change: -1,
+        if (from?.type === 'subscription' && current.charged) {
+          applyBalanceChangeSync({
+            studentId: from.student_id,
+            change: current.charged,
             reason: 'lesson_moved',
             lessonId,
             by: user.name,
           });
-          next.balance_after = String(balanceAfter);
+        }
+        if (to.type === 'subscription') {
+          const res = applyBalanceChangeSync({
+            studentId: to.student_id,
+            change: -lessonCharge(duration, to.lesson_length_min),
+            reason: 'lesson_moved',
+            lessonId,
+            by: user.name,
+          });
+          next.balance_after = String(res.balanceAfter);
+          next.charged = -res.change;
         } else {
           next.balance_after = '';
+          next.charged = 0;
+        }
+      }
+    } else if (current.state === 'done' && duration !== current.duration_min) {
+      // A counted lesson got longer or shorter: charge or give back the difference.
+      const student = findStudentRow(current.student_id);
+      if (student?.type === 'subscription') {
+        const diff = roundTo6(current.charged - lessonCharge(duration, student.lesson_length_min));
+        if (diff !== 0) {
+          const res = applyBalanceChangeSync({
+            studentId: student.student_id,
+            change: diff,
+            reason: 'lesson_edit',
+            lessonId,
+            by: user.name,
+          });
+          next.balance_after = String(res.balanceAfter);
+          next.charged = roundTo6(current.charged - res.change);
         }
       }
     }

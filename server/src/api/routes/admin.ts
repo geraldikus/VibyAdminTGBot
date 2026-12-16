@@ -15,7 +15,7 @@ import { getDashboard, generateBusinessReport, listBusinessReports } from '../..
 import { createStudent, getStudentHistory, listStudents, updateStudent } from '../../services/students.js';
 import { approveTeacher, listTeachers, updateTeacher } from '../../services/teachers.js';
 import { cancelLesson, editLesson, listLessonsPage, remainingEditSeconds } from '../../services/lessons.js';
-import { topUpBalance } from '../../services/balance.js';
+import { resetBalance, topUpBalance } from '../../services/balance.js';
 import { getSettings, updateSettings } from '../../services/settings.js';
 import { getPhotoChannelId } from '../../services/notify.js';
 
@@ -85,6 +85,13 @@ export async function registerAdminRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const { amount } = topUpSchema.parse(request.body);
     const student = await topUpBalance(id, amount, request.authUser.name);
+    return { student };
+  });
+
+  // Clears what is left on the balance (e.g. 0.23 after the subscription ended).
+  app.post('/api/admin/students/:id/balance/reset', admin, async (request) => {
+    const { id } = request.params as { id: string };
+    const student = await resetBalance(id, request.authUser.name);
     return { student };
   });
 
