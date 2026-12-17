@@ -10,10 +10,12 @@ const computeStmt = db.prepare<{ start: string; end: string }, {
   teacher_name: string;
   lessons_count: number;
   total_minutes: number;
+  no_photo_count: number;
 }>(`
   SELECT s.student_id, s.name AS student_name, s.teacher_name,
          COUNT(l.lesson_id) AS lessons_count,
-         COALESCE(SUM(l.duration_min), 0) AS total_minutes
+         COALESCE(SUM(l.duration_min), 0) AS total_minutes,
+         COALESCE(SUM(CASE WHEN l.no_photo <> '' AND l.photo_link = '' THEN 1 ELSE 0 END), 0) AS no_photo_count
   FROM students s
   LEFT JOIN lessons l
     ON l.student_id = s.student_id AND l.state = 'done' AND l.lesson_date BETWEEN @start AND @end
@@ -27,13 +29,13 @@ const selectMonthStmt = db.prepare<[string], BusinessReportRow>(
 );
 const deleteMonthStmt = db.prepare<[string]>('DELETE FROM business_reports WHERE month = ?');
 const insertRowStmt = db.prepare(
-  `INSERT INTO business_reports (month, student_id, student_name, teacher_name, lessons_count, total_minutes, generated_at, "trigger")
-   VALUES (@month, @student_id, @student_name, @teacher_name, @lessons_count, @total_minutes, @generated_at, @trigger)`,
+  `INSERT INTO business_reports (month, student_id, student_name, teacher_name, lessons_count, total_minutes, no_photo_count, generated_at, "trigger")
+   VALUES (@month, @student_id, @student_name, @teacher_name, @lessons_count, @total_minutes, @no_photo_count, @generated_at, @trigger)`,
 );
 
 function sameNumbers(a: BusinessReportRow[], b: BusinessReportRow[]): boolean {
   if (a.length !== b.length) return false;
-  const key = (r: BusinessReportRow) => `${r.student_id}:${r.lessons_count}:${r.total_minutes}`;
+  const key = (r: BusinessReportRow) => `${r.student_id}:${r.lessons_count}:${r.total_minutes}:${r.no_photo_count}`;
   const set = new Set(a.map(key));
   return b.every((r) => set.has(key(r)));
 }
@@ -70,7 +72,8 @@ export async function generateBusinessReport(
     const lines = [
       opts.notifyOnlyIfChanged ? `Business report for ${target} UPDATED (late lessons)` : `Business report for ${target}`,
       '',
-      ...rows.map((r) => `${r.student_name} — ${r.lessons_count} lessons / ${r.total_minutes} min (${r.teacher_name})`),
+      ...rows.map((r) => `${r.student_name} — ${r.lessons_count} lessons / ${r.total_minutes} min (${r.teacher_name})`
+        + (r.no_photo_count ? ` · ${r.no_photo_count} without photo` : '')),
       '',
       rows.length ? `Total students: ${rows.length}` : 'No active business students.',
     ];

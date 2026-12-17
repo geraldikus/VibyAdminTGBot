@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { Student } from '@school/shared';
+import type { LessonState, Student } from '@school/shared';
 import { api } from '../api';
 import { confirmAction, notifyError, notifySuccess } from '../feedback';
 import { Cell, EmptyState, ErrorBox, MonthPicker, PageHeader, Section, Segmented, SkeletonList, currentMonth } from '../ui';
 import {
-  LessonEditSheet, LessonStateIcon, PendingBanner, groupByDay, type LessonEditValues, type LessonView,
+  LessonEditSheet, LessonPhotoTag, LessonStateIcon, PendingBanner, groupByDay, type LessonEditValues, type LessonView,
 } from '../lessonUi';
 
 type StateFilter = '' | 'pending_photo' | 'done' | 'cancelled';
@@ -79,16 +79,23 @@ export function AdminLessons() {
     }
   }
 
-  async function cancelLesson(lesson: LessonView) {
+  async function setLessonState(lesson: LessonView, next: LessonState) {
     if (busy) return;
-    const ok = await confirmAction('Cancel this lesson? The balance will be restored.');
-    if (!ok) return;
+    const counted = lesson.state === 'done' && lesson.charged > 0;
+    const question = {
+      done: lesson.state === 'cancelled'
+        ? 'Restore this lesson as done? It will be charged and posted to the channel.'
+        : 'Mark this lesson as done without a photo? It will be charged and posted to the channel.',
+      pending_photo: `Move this lesson back to Waiting for photo?${counted ? ' The charge goes back to the balance.' : ''} The teacher will be asked for a photo.`,
+      cancelled: `Cancel this lesson?${counted ? ' The charge goes back to the balance.' : ''}`,
+    }[next];
+    if (!(await confirmAction(question))) return;
     setBusy(true);
     try {
-      await api.post(`/api/admin/lessons/${lesson.lesson_id}/cancel`);
+      await api.post(`/api/admin/lessons/${lesson.lesson_id}/state`, { state: next });
       setEditing(null);
       await load();
-      notifySuccess('Lesson cancelled');
+      notifySuccess({ done: 'Lesson marked done', pending_photo: 'Lesson is waiting for a photo', cancelled: 'Lesson cancelled' }[next]);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed';
       setError(message);
@@ -106,7 +113,7 @@ export function AdminLessons() {
       <ErrorBox error={error} />
       <Segmented<StateFilter>
         value={state}
-        options={[['', 'All'], ['pending_photo', 'No photo'], ['done', 'Done'], ['cancelled', 'Cancelled']]}
+        options={[['', 'All'], ['pending_photo', 'Waiting'], ['done', 'Done'], ['cancelled', 'Cancelled']]}
         onChange={setState}
       />
       <MonthPicker month={month} onChange={setMonth} />
@@ -120,12 +127,10 @@ export function AdminLessons() {
               before={<LessonStateIcon state={l.state} />}
               title={l.student_name}
               subtitle={[l.teacher_name, `${l.duration_min} min`, l.comment].filter(Boolean).join(' · ')}
-              after={l.photo_link
-                ? <a href={l.photo_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Photo</a>
-                : undefined}
+              after={<LessonPhotoTag lesson={l} />}
               dimmed={l.state === 'cancelled'}
-              chevron={l.state !== 'cancelled'}
-              onClick={l.state !== 'cancelled' ? () => setEditing(l) : undefined}
+              chevron
+              onClick={() => setEditing(l)}
             />
           ))}
         </Section>
@@ -139,7 +144,8 @@ export function AdminLessons() {
         busy={busy}
         onClose={() => setEditing(null)}
         onSave={(v) => void save(v)}
-        onCancelLesson={() => editing && void cancelLesson(editing)}
+        onCancelLesson={() => editing && void setLessonState(editing, 'cancelled')}
+        onSetState={(next) => editing && void setLessonState(editing, next)}
       />
     </>
   );

@@ -57,7 +57,8 @@ export function AdminReports() {
               key={r.student_id}
               before={<Avatar name={r.student_name} seed={r.student_id} />}
               title={r.student_name}
-              subtitle={`${r.teacher_name} · ${r.total_minutes} min`}
+              subtitle={[r.teacher_name, `${r.total_minutes} min`, r.no_photo_count ? `${r.no_photo_count} without photo` : '']
+                .filter(Boolean).join(' · ')}
               after={<b className="num" style={{ color: 'var(--text)', fontSize: 17 }}>{r.lessons_count}</b>}
             />
           ))}

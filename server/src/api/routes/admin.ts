@@ -3,6 +3,7 @@ import {
   businessReportSchema,
   createStudentSchema,
   editLessonSchema,
+  setLessonStateSchema,
   topUpSchema,
   updateStudentSchema,
   updateTeacherSchema,
@@ -13,9 +14,11 @@ import { mirrorEnabled, mirrorToSheets } from '../../services/sheetsMirror.js';
 import { sendExcelBackup } from '../../services/export.js';
 import { getDashboard, generateBusinessReport, listBusinessReports } from '../../services/reports.js';
 import { createStudent, getStudentHistory, listStudents, updateStudent } from '../../services/students.js';
-import { approveTeacher, listTeachers, updateTeacher } from '../../services/teachers.js';
-import { cancelLesson, editLesson, listLessonsPage, remainingEditSeconds } from '../../services/lessons.js';
-import { resetBalance, topUpBalance } from '../../services/balance.js';
+import { approveTeacher, getTeacherProfile, listTeachers, updateTeacher } from '../../services/teachers.js';
+import {
+  cancelLesson, editLesson, listLessonsPage, remainingEditSeconds, setLessonState,
+} from '../../services/lessons.js';
+import { correctBalance, resetBalance, topUpBalance } from '../../services/balance.js';
 import { getSettings, updateSettings } from '../../services/settings.js';
 import { getPhotoChannelId } from '../../services/notify.js';
 
@@ -88,6 +91,14 @@ export async function registerAdminRoutes(app: FastifyInstance) {
     return { student };
   });
 
+  // Fixes lessons left (e.g. -1 when the teacher entered one too many). Posted to the channel.
+  app.post('/api/admin/students/:id/balance/correct', admin, async (request) => {
+    const { id } = request.params as { id: string };
+    const { amount } = topUpSchema.parse(request.body);
+    const student = await correctBalance(id, amount, request.authUser.name);
+    return { student };
+  });
+
   // Clears what is left on the balance (e.g. 0.23 after the subscription ended).
   app.post('/api/admin/students/:id/balance/reset', admin, async (request) => {
     const { id } = request.params as { id: string };
@@ -96,6 +107,12 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/admin/teachers', admin, async () => ({ teachers: await listTeachers(true) }));
+
+  // Teacher card: stored data, live Telegram profile (name, bio, photo) and a few numbers.
+  app.get('/api/admin/teachers/:id', admin, async (request) => {
+    const { id } = request.params as { id: string };
+    return getTeacherProfile(id);
+  });
 
   app.patch('/api/admin/teachers/:id', admin, async (request) => {
     const { id } = request.params as { id: string };
@@ -147,6 +164,14 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   app.post('/api/admin/lessons/:id/cancel', admin, async (request) => {
     const { id } = request.params as { id: string };
     const lesson = await cancelLesson(id, request.authUser);
+    return { lesson };
+  });
+
+  // Move a lesson to Waiting for photo, Done (without photo) or Cancelled.
+  app.post('/api/admin/lessons/:id/state', admin, async (request) => {
+    const { id } = request.params as { id: string };
+    const { state } = setLessonStateSchema.parse(request.body);
+    const lesson = await setLessonState(id, state, request.authUser);
     return { lesson };
   });
 

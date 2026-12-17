@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type { Teacher } from '@school/shared';
 import { api } from '../api';
 import { confirmAction, notifyError, notifySuccess } from '../feedback';
@@ -9,6 +10,7 @@ export function AdminTeachers() {
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
+  const navigate = useNavigate();
 
   async function load() {
     const data = await api.get<{ teachers: Teacher[] }>('/api/admin/teachers');
@@ -57,7 +59,9 @@ export function AdminTeachers() {
       key={t.teacher_id}
       before={<Avatar name={t.name} seed={t.teacher_id} />}
       title={t.name}
-      subtitle={[t.username && `@${t.username}`, `ID ${t.telegram_id}`].filter(Boolean).join(' · ')}
+      subtitle={[t.username && `@${t.username}`, `ID ${t.telegram_id}`, !t.photo_required && 'no photo'].filter(Boolean).join(' · ')}
+      onClick={() => navigate(`/admin/teachers/${t.teacher_id}`)}
+      chevron
       after={
         <button
           className={`chip ${t.active ? '' : 'active'}`}

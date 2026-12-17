@@ -1,5 +1,5 @@
 import { InputFile } from 'grammy';
-import type { AuthUser, CreateLessonInput, EditLessonInput, Lesson } from '@school/shared';
+import type { AuthUser, CreateLessonInput, EditLessonInput, Lesson, LessonState, NoPhotoBy } from '@school/shared';
 import { lessonCharge, roundBalance } from '@school/shared';
 import { daysBetweenYmd, minutesAgo, monthBounds, nowIso, prettyDate, todayYmd } from '../time.js';
 import { db, tx } from '../db/index.js';
@@ -9,11 +9,16 @@ import { getStudent } from './students.js';
 import { applyBalanceChangeSync, statusAfterBalance } from './balance.js';
 import { writeAudit } from './audit.js';
 import {
+  alertAdminsNoPhoto,
   channelLink,
+  editChannelPost,
   getApi,
   getPhotoChannelId,
   lessonCaption,
+  lessonLine,
   notifyAdmins,
+  notifyTeacher,
+  postToChannel,
   requestLessonPhoto,
   sendLessonAlerts,
 } from './notify.js';
@@ -88,7 +93,7 @@ const insertLessonStmt = db.prepare(
 const LESSON_COLUMNS = new Set<keyof Lesson>([
   'lesson_date', 'student_id', 'student_name', 'duration_min', 'student_type', 'status_at_lesson', 'state',
   'photo_link', 'photo_file_id', 'photo_message_id', 'balance_after', 'charged', 'comment', 'confirmed_at',
-  'reminder_sent', 'admin_alerted', 'cancelled_at', 'cancelled_by',
+  'reminder_sent', 'admin_alerted', 'cancelled_at', 'cancelled_by', 'no_photo',
 ]);
 
 /** Must run inside tx(). */
@@ -143,13 +148,213 @@ export async function createLesson(input: CreateLessonInput, user: AuthUser): Pr
     return { lesson: findLessonRow(input.client_id)!, created: true };
   });
 
-  if (result.created) {
-    const teacherTelegramId = user.role === 'teacher'
-      ? user.telegramId
-      : findTeacherRow(result.lesson.teacher_id)?.telegram_id;
-    if (teacherTelegramId) await requestLessonPhoto(teacherTelegramId, result.lesson);
+  if (!result.created) return result.lesson;
+  const teacher = findTeacherRow(result.lesson.teacher_id);
+  const teacherTelegramId = user.role === 'teacher' ? user.telegramId : teacher?.telegram_id;
+  if (teacher && !teacher.photo_required) {
+    // The admin turned photos off for this teacher: the lesson counts right away.
+    const { lesson } = await countWithoutPhoto(result.lesson.lesson_id, 'not_required', teacher.name, ['pending_photo']);
+    if (teacherTelegramId) await notifyTeacher(teacherTelegramId, `Lesson saved: ${lessonLine(lesson)}.`);
+    return lesson;
   }
+  if (teacherTelegramId) await requestLessonPhoto(teacherTelegramId, result.lesson);
   return result.lesson;
+}
+
+/**
+ * Must run inside tx(). Counts the lesson: charges the student by duration (subscription),
+ * stores what was taken, and moves the lesson to done. `patch` adds photo or no-photo fields.
+ */
+function countLessonSync(latest: Lesson, by: string, patch: Partial<Lesson>): Lesson {
+  const student = findStudentRow(latest.student_id)!;
+  let balanceAfter = '';
+  let charged = 0;
+  if (student.type === 'subscription') {
+    const res = applyBalanceChangeSync({
+      studentId: student.student_id,
+      change: -lessonCharge(latest.duration_min, student.lesson_length_min),
+      reason: 'lesson',
+      lessonId: latest.lesson_id,
+      by,
+    });
+    balanceAfter = String(res.balanceAfter);
+    charged = -res.change;
+  }
+  updateLessonSync(latest.lesson_id, {
+    state: 'done',
+    charged,
+    balance_after: balanceAfter,
+    confirmed_at: nowIso(readSettings().timezone),
+    ...patch,
+  }, latest.state);
+  return findLessonRow(latest.lesson_id)!;
+}
+
+const NO_PHOTO_HEADER: Record<NoPhotoBy, string> = {
+  teacher: '📝 NO PHOTO · marked by the teacher',
+  admin: '📝 NO PHOTO · marked by the admin',
+  not_required: '📝 NO PHOTO · photo not required for this teacher',
+};
+
+/** Caption with the student's status and balance as they are now (after the change). */
+async function currentCaption(lesson: Lesson, header: string): Promise<string> {
+  const student = findStudentRow(lesson.student_id);
+  return lessonCaption(lesson, header, {
+    status: student?.status,
+    balanceAfter: lesson.state === 'done' ? lesson.balance_after : undefined,
+  });
+}
+
+/**
+ * Counts a waiting (or cancelled) lesson without a photo and posts it to the channel as text.
+ * No-op when the lesson is no longer in one of the `from` states.
+ */
+async function countWithoutPhoto(
+  lessonId: string,
+  noPhoto: NoPhotoBy,
+  by: string,
+  from: LessonState[],
+): Promise<{ lesson: Lesson; changed: boolean }> {
+  const outcome = tx(() => {
+    const latest = findLessonRow(lessonId);
+    if (!latest) throw httpError('Lesson not found', 404);
+    if (!from.includes(latest.state)) return { lesson: latest, changed: false, before: latest.state };
+    // A cancelled lesson that had a photo keeps it: only a lesson with no photo is marked.
+    const lesson = countLessonSync(latest, by, {
+      no_photo: latest.photo_link ? latest.no_photo : noPhoto,
+      cancelled_at: '',
+      cancelled_by: '',
+    });
+    writeAudit({ entity: 'lesson', entity_id: lessonId, field: 'state', old_value: latest.state, new_value: 'done', by });
+    return { lesson, changed: true, before: latest.state };
+  });
+  if (!outcome.changed) return outcome;
+
+  let lesson = outcome.lesson;
+  const header = outcome.before === 'cancelled'
+    ? `✅ RESTORED by ${by}${lesson.photo_link ? '' : ' · no photo'}`
+    : NO_PHOTO_HEADER[noPhoto];
+  const messageId = await postToChannel(await currentCaption(lesson, header));
+  if (messageId && !lesson.photo_message_id) {
+    lesson = tx(() => {
+      updateLessonSync(lessonId, { photo_message_id: String(messageId) });
+      return findLessonRow(lessonId)!;
+    });
+  }
+  const student = await getStudent(lesson.student_id);
+  await sendLessonAlerts(lesson, student, student.type === 'subscription' ? Number(lesson.balance_after) : undefined);
+  return { lesson, changed: true };
+}
+
+/** Teacher (or admin) counts a waiting lesson without a photo. */
+export async function skipLessonPhoto(lessonId: string, user: AuthUser): Promise<Lesson> {
+  const lesson = await getLesson(lessonId);
+  if (user.role === 'teacher' && lesson.teacher_id !== user.teacherId) throw httpError('Forbidden', 403);
+  if (lesson.state !== 'pending_photo') throw httpError('This lesson is not waiting for a photo', 400);
+  const by: NoPhotoBy = user.role === 'admin' ? 'admin' : 'teacher';
+  const { lesson: counted, changed } = await countWithoutPhoto(lessonId, by, user.name, ['pending_photo']);
+  if (changed && user.role === 'teacher') {
+    await notifyAdmins(`Teacher ${user.name} counted a lesson without a photo\n${lessonCaption(counted)}`);
+  }
+  return counted;
+}
+
+/** Admin moves a lesson to any state. The balance and the channel follow the move. */
+export async function setLessonState(lessonId: string, target: LessonState, user: AuthUser): Promise<Lesson> {
+  if (user.role !== 'admin') throw httpError('Admins only', 403);
+  const lesson = await getLesson(lessonId);
+  if (lesson.state === target) return lesson;
+  if (target === 'cancelled') return cancelLesson(lessonId, user);
+  if (target === 'done') {
+    return (await countWithoutPhoto(lessonId, 'admin', user.name, ['pending_photo', 'cancelled'])).lesson;
+  }
+  return reopenLesson(lessonId, user);
+}
+
+/**
+ * Back to "waiting for photo": a done lesson gives back what it took and forgets its photo
+ * (the old channel post stays as history). The teacher is asked for a photo once.
+ */
+async function reopenLesson(lessonId: string, user: AuthUser): Promise<Lesson> {
+  const settings = readSettings();
+  const outcome = tx(() => {
+    const current = findLessonRow(lessonId)!;
+    if (current.state === 'pending_photo') return { lesson: current, before: current.state, changed: false };
+    if (current.state === 'done' && current.charged) {
+      const student = findStudentRow(current.student_id);
+      if (student?.type === 'subscription') {
+        applyBalanceChangeSync({
+          studentId: current.student_id,
+          change: current.charged,
+          reason: 'lesson_reopen',
+          lessonId,
+          by: user.name,
+        });
+      }
+    }
+    const now = nowIso(settings.timezone);
+    updateLessonSync(lessonId, {
+      state: 'pending_photo',
+      charged: 0,
+      balance_after: '',
+      confirmed_at: '',
+      photo_link: '',
+      photo_file_id: '',
+      photo_message_id: '',
+      no_photo: '',
+      cancelled_at: '',
+      cancelled_by: '',
+      // No automatic reminders for a reopened lesson: the teacher gets one request below.
+      reminder_sent: now,
+      admin_alerted: now,
+    }, current.state);
+    writeAudit({
+      entity: 'lesson', entity_id: lessonId, field: 'state', old_value: current.state, new_value: 'pending_photo', by: user.name,
+    });
+    return { lesson: findLessonRow(lessonId)!, before: current.state, changed: true };
+  });
+  if (!outcome.changed) return outcome.lesson;
+  if (outcome.before === 'done') {
+    await postToChannel(await currentCaption(outcome.lesson, `↩️ REOPENED by ${user.name} · waiting for a photo again`));
+  }
+  const teacher = findTeacherRow(outcome.lesson.teacher_id);
+  if (teacher?.telegram_id && teacher.active) await requestLessonPhoto(teacher.telegram_id, outcome.lesson);
+  return outcome.lesson;
+}
+
+/** Done lessons of a teacher that were counted without a photo, newest first (for a late photo). */
+export function lessonsMissingPhoto(teacherId: string, limit = 5): Lesson[] {
+  if (!teacherId) return [];
+  return db.prepare(
+    `SELECT * FROM lessons WHERE teacher_id = ? AND state = 'done' AND no_photo <> '' AND photo_link = ''
+     ORDER BY created_at DESC LIMIT ?`,
+  ).all(teacherId, limit) as Lesson[];
+}
+
+/** A photo sent after the lesson was counted without one. The balance is not touched. */
+export async function attachLatePhoto(lessonId: string, fileId: string, user: AuthUser): Promise<Lesson> {
+  const lesson = await getLesson(lessonId);
+  if (user.role === 'teacher' && lesson.teacher_id !== user.teacherId) throw httpError('Forbidden', 403);
+  if (lesson.state !== 'done' || lesson.photo_link) throw httpError('This lesson does not need a photo', 400);
+  const channelId = getPhotoChannelId();
+  if (!channelId) throw httpError('Photo channel is not configured yet', 500);
+  const sent = await getApi().sendPhoto(channelId, fileId, { caption: await currentCaption(lesson, '📷 PHOTO ADDED LATER') });
+  const link = channelLink(sent.message_id);
+  try {
+    return tx(() => {
+      const ok = updateLessonSync(lessonId, {
+        photo_file_id: sent.photo?.at(-1)?.file_id ?? fileId,
+        photo_message_id: String(sent.message_id),
+        photo_link: link,
+      }, 'done');
+      if (!ok) throw httpError('Lesson changed, try again', 409);
+      writeAudit({ entity: 'lesson', entity_id: lessonId, field: 'photo', old_value: '', new_value: link, by: user.name });
+      return findLessonRow(lessonId)!;
+    });
+  } catch (error) {
+    await deleteChannelPost(sent.message_id);
+    throw error;
+  }
 }
 
 export async function pendingPhotosForTeacher(teacherId: string): Promise<Lesson[]> {
@@ -196,37 +401,18 @@ export async function confirmLessonWithPhoto(input: {
   const photoFileId = sent.photo?.at(-1)?.file_id ?? input.fileId;
   const messageId = String(sent.message_id);
   const link = channelLink(messageId);
-  const confirmedAt = nowIso(readSettings().timezone);
 
   let outcome: { lesson: Lesson; applied: boolean };
   try {
     outcome = tx(() => {
       const latest = findLessonRow(current.lesson_id)!;
       if (latest.state !== 'pending_photo') return { lesson: latest, applied: false };
-      const student = findStudentRow(latest.student_id)!;
-      let balanceAfter = '';
-      let charged = 0;
-      if (student.type === 'subscription') {
-        const res = applyBalanceChangeSync({
-          studentId: student.student_id,
-          change: -lessonCharge(latest.duration_min, student.lesson_length_min),
-          reason: 'lesson',
-          lessonId: latest.lesson_id,
-          by: latest.teacher_name,
-        });
-        balanceAfter = String(res.balanceAfter);
-        charged = -res.change;
-      }
-      updateLessonSync(latest.lesson_id, {
-        state: 'done',
-        charged,
+      const lesson = countLessonSync(latest, latest.teacher_name, {
         photo_link: link,
         photo_file_id: photoFileId,
         photo_message_id: messageId,
-        balance_after: balanceAfter,
-        confirmed_at: confirmedAt,
-      }, 'pending_photo');
-      return { lesson: findLessonRow(latest.lesson_id)!, applied: true };
+      });
+      return { lesson, applied: true };
     });
   } catch (error) {
     await deleteChannelPost(sent.message_id);
@@ -300,6 +486,9 @@ export async function cancelLesson(lessonId: string, user: AuthUser): Promise<Le
 
   if (!changed) return cancelled;
   await markChannelCancelled(cancelled);
+  if (lesson.state === 'done') {
+    await postToChannel(await currentCaption(cancelled, `↩️ CANCELLED by ${user.name}`));
+  }
   if (user.role === 'teacher') {
     const what = lesson.state === 'pending_photo' ? 'a pending lesson' : 'a lesson';
     await notifyAdmins(`Teacher cancelled ${what}\n${lessonCaption(cancelled)}`);
@@ -459,27 +648,11 @@ export async function replaceLessonPhoto(lessonId: string, fileId: string, user:
 }
 
 async function markChannelCancelled(lesson: Lesson) {
-  const channelId = getPhotoChannelId();
-  if (!channelId || !lesson.photo_message_id) return;
-  try {
-    await getApi().editMessageCaption(channelId, Number(lesson.photo_message_id), {
-      caption: lessonCaption(lesson, 'CANCELLED'),
-    });
-  } catch (error) {
-    console.error('Failed to mark cancelled caption', error);
-  }
+  await editChannelPost(lesson, lessonCaption(lesson, 'CANCELLED'));
 }
 
 async function refreshChannelCaption(lesson: Lesson) {
-  const channelId = getPhotoChannelId();
-  if (!channelId || !lesson.photo_message_id) return;
-  try {
-    await getApi().editMessageCaption(channelId, Number(lesson.photo_message_id), {
-      caption: lessonCaption(lesson, lesson.state === 'cancelled' ? 'CANCELLED' : 'UPDATED'),
-    });
-  } catch (error) {
-    console.error('Failed to refresh caption', error);
-  }
+  await editChannelPost(lesson, lessonCaption(lesson, lesson.state === 'cancelled' ? 'CANCELLED' : 'UPDATED'));
 }
 
 const claimReminderStmt = db.prepare(
@@ -509,13 +682,12 @@ export async function processPhotoReminders() {
       if (!lesson.reminder_sent && age >= settings.photo_reminder_min
         && claimReminderStmt.run(now, lesson.lesson_id).changes === 1) {
         const teacher = findTeacherRow(lesson.teacher_id);
-        if (teacher?.telegram_id) await requestLessonPhoto(teacher.telegram_id, lesson);
+        // Photos turned off for this teacher: no reminder, the admin settles what is left.
+        if (teacher?.telegram_id && teacher.photo_required) await requestLessonPhoto(teacher.telegram_id, lesson);
       }
       if (!lesson.admin_alerted && age >= settings.photo_admin_alert_min
         && claimAdminAlertStmt.run(now, lesson.lesson_id).changes === 1) {
-        await notifyAdmins(
-          `No photo for ${lesson.teacher_name} / ${lesson.student_name} (${prettyDate(lesson.lesson_date)}, ${lesson.duration_min} min)`,
-        );
+        await alertAdminsNoPhoto(lesson, settings.photo_admin_alert_min);
       }
     }
   } finally {

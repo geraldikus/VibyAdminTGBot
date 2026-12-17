@@ -9,6 +9,7 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { AdminStudents } from './pages/AdminStudents';
 import { AdminStudent } from './pages/AdminStudent';
 import { AdminTeachers } from './pages/AdminTeachers';
+import { AdminTeacher } from './pages/AdminTeacher';
 import { AdminLessons } from './pages/AdminLessons';
 import { AdminReports } from './pages/AdminReports';
 import { AdminSettings } from './pages/AdminSettings';
@@ -32,15 +33,17 @@ const TEACHER_TABS: Tab[] = [
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [photoRequired, setPhotoRequired] = useState(true);
   const [error, setError] = useState('');
   const location = useLocation();
   const navigate = useNavigate();
 
   useEffect(() => {
-    api.get<{ user: AuthUser; settings: AppSettings }>('/api/me')
+    api.get<{ user: AuthUser; settings: AppSettings; photo_required?: boolean }>('/api/me')
       .then((data) => {
         setUser(data.user);
         setSettings(data.settings);
+        setPhotoRequired(data.photo_required ?? true);
       })
       .catch((err: Error) => setError(err.message));
   }, []);
@@ -78,6 +81,7 @@ export function App() {
             <Route path="/admin/students" element={<AdminStudents />} />
             <Route path="/admin/students/:id" element={<AdminStudent />} />
             <Route path="/admin/teachers" element={<AdminTeachers />} />
+            <Route path="/admin/teachers/:id" element={<AdminTeacher />} />
             <Route path="/admin/lessons" element={<AdminLessons />} />
             <Route path="/admin/reports" element={<AdminReports />} />
             <Route path="/admin/settings" element={<AdminSettings onSaved={setSettings} />} />
@@ -86,7 +90,7 @@ export function App() {
         ) : (
           <>
             <Route path="/" element={<TeacherStudents />} />
-            <Route path="/students/:id" element={<TeacherStudent settings={settings} />} />
+            <Route path="/students/:id" element={<TeacherStudent settings={settings} photoRequired={photoRequired} />} />
             <Route path="/lessons" element={<TeacherLessons />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </>

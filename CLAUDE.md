@@ -25,11 +25,12 @@ Telegram-бот и Mini App для администрирования онлай
 - Google Sheets — устаревший источник. Данные перенесены в SQLite, зеркалирование в Sheets выключено (`SHEETS_MIRROR=0`).
 
 ## Ключевые вещи в коде
-- **БД:** `server/src/db/index.ts`. Миграции — массив `MIGRATIONS` + `PRAGMA user_version`, сейчас **v4** (длина урока у ученика, `lessons.charged`). Время хранится как московское (`datetime('now','+3 hours')`). Есть триггеры, которые ставят и сбрасывают `payment_wait_since`.
+- **БД:** `server/src/db/index.ts`. Миграции — массив `MIGRATIONS` + `PRAGMA user_version`, сейчас **v5** (v4: длина урока у ученика, `lessons.charged`; v5: `teachers.photo_required`, `lessons.no_photo`, `business_reports.no_photo_count`). Время хранится как московское (`datetime('now','+3 hours')`). Есть триггеры, которые ставят и сбрасывают `payment_wait_since`.
 - **Логика:** `server/src/services/*`.
   - `students.ts`: тип ученика — единственный источник правды. `business` → статус всегда `blue` и баланс 0. `subscription` → статусы `green` (Paid), `yellow` (Waiting), `red` (Not paid).
   - `balance.ts`: каждое изменение баланса пишется в `balance_log`. Инвариант: баланс = сумма лога (`balanceMatchesLog` в тестах).
-    Баланс дробный: урок списывает `длительность ÷ lesson_length_min` ученика (`lessonCharge` в shared), без округления; списанное хранится в `lessons.charged` и возвращается при отмене, переносе и правке. Учитель может закрыть абонемент (ученик → red, остаток остаётся), админ — обнулить остаток (`reset`).
+    Баланс дробный: урок списывает `длительность ÷ lesson_length_min` ученика (`lessonCharge` в shared), без округления; списанное хранится в `lessons.charged` и возвращается при отмене, переносе и правке. Учитель может закрыть абонемент (ученик → red, остаток остаётся), админ — обнулить остаток (`reset`) или исправить Lessons left (`correctBalance`, reason `manual`, пост в канал).
+  - `lessons.ts`, фото необязательно: `countLessonSync` — единственное место, где урок засчитывается (с фото или без). `skipLessonPhoto` (учитель: «Send without photo»), `setLessonState` (админ: Waiting ↔ Done ↔ Cancelled, баланс и канал следуют), `attachLatePhoto` (фото позже, без повторного списания). Если у учителя `photo_required = 0`, урок засчитывается сразу. В канал уходит каждый урок и каждое изменение (канал — второй бэкап): фото или текстовый пост «NO PHOTO», «CANCELLED», «REOPENED», «RESTORED». Текстовый пост правится через `editMessageText`, фото — через `editMessageCaption` (`editChannelPost`).
   - `payments.ts`: напоминание «💰 Check payment» админу в 10:00 МСК, если ученик ждёт оплату ≥ N дней (`payment_reminder_days`, по умолчанию 2, 0 — выкл). Повторяется каждые N дней. Защита от дублей через conditional UPDATE.
   - `reports.ts`: отчёт по бизнес-ученикам 1-го числа (только уроки `done`).
   - `settings.ts`: `updateSettings`, лимиты в `EDITABLE_SETTING_LIMITS` (shared), каждое изменение пишется в `audit_log`.
@@ -43,7 +44,7 @@ Telegram-бот и Mini App для администрирования онлай
 npm install
 npm run demo        # локально: демо-база data/demo.db, без токена, сервер + Vite
 npm run seed:demo   # заполнить демо-базу
-npm test            # Vitest (79 тестов), временная БД
+npm test            # Vitest (94 теста), временная БД
 npm run build       # web + server
 ```
 Перед сдачей изменений прогнать `npm test` и `npm run build`. Тесты лежат в `server/test/`, хелперы в `helpers.ts`.

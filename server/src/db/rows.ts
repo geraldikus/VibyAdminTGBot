@@ -9,11 +9,11 @@ import type {
 import { DEFAULT_SETTINGS } from '@school/shared';
 import { db } from './index.js';
 
-type DbTeacher = Omit<Teacher, 'active'> & { active: number };
+type DbTeacher = Omit<Teacher, 'active' | 'photo_required'> & { active: number; photo_required: number };
 type DbStudent = Omit<Student, 'active'> & { active: number };
 
 export function toTeacher(row: DbTeacher): Teacher {
-  return { ...row, active: Boolean(row.active) };
+  return { ...row, active: Boolean(row.active), photo_required: Boolean(row.photo_required) };
 }
 
 export function toStudent(row: DbStudent): Student {

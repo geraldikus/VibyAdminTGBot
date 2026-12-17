@@ -4,7 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApi } from '../src/app.js';
 import { config } from '../src/config.js';
 import { db } from '../src/db/index.js';
-import { fakeTelegram, makeTeacher } from './helpers.js';
+import { setPhotoChannelId } from '../src/services/notify.js';
+import { balanceLogCount, balanceMatchesLog, fakeTelegram, makeTeacher } from './helpers.js';
 
 let app: FastifyInstance;
 let tg: ReturnType<typeof fakeTelegram>;
@@ -144,5 +145,84 @@ describe('subscription finished and balance reset', () => {
     const reset = await app.inject({ method: 'POST', url: `/api/admin/students/${id}/balance/reset`, headers: asAdmin });
     expect(reset.statusCode).toBe(200);
     expect(reset.json().student.balance).toBe(0);
+  });
+});
+
+describe('optional photo', () => {
+  it('admin sees the teacher card and turns the photo off; /api/me tells the teacher', async () => {
+    const { teacher } = await makeTeacher('Card');
+    const t = asTeacher(teacher.telegram_id, teacher.teacher_id);
+
+    const card = await app.inject({ url: `/api/admin/teachers/${teacher.teacher_id}`, headers: asAdmin });
+    expect(card.statusCode).toBe(200);
+    expect(card.json().teacher.photo_required).toBe(true);
+    expect(card.json().stats).toMatchObject({ active_students: 0, pending_photos: 0 });
+    expect((await app.inject({ url: `/api/admin/teachers/${teacher.teacher_id}`, headers: t })).statusCode).toBe(403);
+
+    const off = await app.inject({
+      method: 'PATCH', url: `/api/admin/teachers/${teacher.teacher_id}`, headers: asAdmin, payload: { photo_required: false },
+    });
+    expect(off.json().teacher.photo_required).toBe(false);
+    expect((await app.inject({ url: '/api/me', headers: t })).json().photo_required).toBe(false);
+  });
+
+  it('teacher sends without photo; only an admin moves lesson states', async () => {
+    const { teacher } = await makeTeacher('Skip');
+    const t = asTeacher(teacher.telegram_id, teacher.teacher_id);
+    const student = await app.inject({
+      method: 'POST', url: '/api/teacher/students', headers: t,
+      payload: { name: 'Skipper', type: 'subscription', status: 'green', balance: 2 },
+    });
+    const studentId = student.json().student.student_id;
+    const mark = (clientId: string) => app.inject({
+      method: 'POST', url: '/api/teacher/lessons', headers: t,
+      payload: { client_id: clientId, student_id: studentId, duration_min: 60, lesson_date: new Date().toISOString().slice(0, 10) },
+    });
+    const first = (await mark('skip-api-1')).json().lesson;
+    const skipped = await app.inject({ method: 'POST', url: `/api/teacher/lessons/${first.lesson_id}/skip-photo`, headers: t });
+    expect(skipped.statusCode).toBe(200);
+    expect(skipped.json().lesson).toMatchObject({ state: 'done', no_photo: 'teacher' });
+
+    const second = (await mark('skip-api-2')).json().lesson;
+    const byTeacher = await app.inject({
+      method: 'POST', url: `/api/admin/lessons/${second.lesson_id}/state`, headers: t, payload: { state: 'done' },
+    });
+    expect(byTeacher.statusCode).toBe(403);
+    const bad = await app.inject({
+      method: 'POST', url: `/api/admin/lessons/${second.lesson_id}/state`, headers: asAdmin, payload: { state: 'lost' },
+    });
+    expect(bad.statusCode).toBe(400);
+    const done = await app.inject({
+      method: 'POST', url: `/api/admin/lessons/${second.lesson_id}/state`, headers: asAdmin, payload: { state: 'done' },
+    });
+    expect(done.json().lesson).toMatchObject({ state: 'done', no_photo: 'admin' });
+  });
+});
+
+describe('admin corrects lessons left', () => {
+  it('subtracts one lesson, logs it as a correction and posts it to the channel; teachers cannot', async () => {
+    await setPhotoChannelId('-1001234567890');
+    const { teacher } = await makeTeacher('Fix');
+    const t = asTeacher(teacher.telegram_id, teacher.teacher_id);
+    const created = await app.inject({
+      method: 'POST', url: '/api/teacher/students', headers: t,
+      payload: { name: 'Wrong Count', type: 'subscription', status: 'green', balance: 8 },
+    });
+    const id = created.json().student.student_id;
+    tg.clear();
+
+    expect((await app.inject({
+      method: 'POST', url: `/api/admin/students/${id}/balance/correct`, headers: t, payload: { amount: -1 },
+    })).statusCode).toBe(403);
+
+    const res = await app.inject({
+      method: 'POST', url: `/api/admin/students/${id}/balance/correct`, headers: asAdmin, payload: { amount: -1 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().student).toMatchObject({ balance: 7, status: 'green' });
+    expect(balanceLogCount(id, 'manual')).toBe(1);
+    expect(balanceMatchesLog(id)).toBe(true);
+    const post = tg.calls.find((c) => c.chatId === '-1001234567890' && c.text?.includes('LESSONS LEFT CORRECTED'));
+    expect(post?.text).toContain('8 → 7 (−1)');
   });
 });

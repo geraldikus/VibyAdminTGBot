@@ -9,6 +9,7 @@ import {
   editLesson,
   cancelLesson,
   listLessonsPage,
+  skipLessonPhoto,
   remainingEditSeconds,
 } from '../../services/lessons.js';
 import { getSettings } from '../../services/settings.js';
@@ -96,6 +97,13 @@ export async function registerTeacherRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const input = editLessonSchema.parse(request.body);
     const lesson = await editLesson(id, input, request.authUser);
+    return { lesson };
+  });
+
+  // "Send without photo": the waiting lesson is counted now, admins are notified.
+  app.post('/api/teacher/lessons/:id/skip-photo', { preHandler: requireRole('teacher', 'admin') }, async (request) => {
+    const { id } = request.params as { id: string };
+    const lesson = await skipLessonPhoto(id, request.authUser);
     return { lesson };
   });
 

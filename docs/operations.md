@@ -64,7 +64,7 @@ The same settings can be changed in the Mini App: **Dashboard → Settings**. Ev
 | `backdate_days` | 7 | How many days in the past a teacher can mark a lesson |
 | `edit_window_min` | 5 | How long a teacher can edit or cancel a marked lesson |
 | `photo_reminder_min` | 10 | Remind the teacher if the lesson photo has not arrived |
-| `photo_admin_alert_min` | 60 | Alert the admin if the photo is still missing |
+| `photo_admin_alert_min` | 60 | Alert the admin if the photo is still missing (with Done / Cancel buttons) |
 | `payment_reminder_days` | 2 | "Check payment" reminder for students in *Waiting for payment*; `0` turns it off |
 
 ## Payment reminders
@@ -164,3 +164,12 @@ removes old `school-admin-bot` images (other images are untouched).
 - The server is compiled to plain JavaScript at build time ([`server/build.mjs`](../server/build.mjs)), so the container runs a single `node` process.
 - Limits: 256 MB RAM, 192 MB V8 heap, Docker logs 3 × 10 MB. Typical usage is about 90 MB.
 - The database grows by roughly 5–10 MB per year; no history needs to be deleted.
+
+## Photos are optional
+
+- By default every teacher must send a photo. The admin turns this off per teacher: Teachers → teacher card → "Photo required". With it off, lessons are counted right away and the bot sends no reminders. Lessons already waiting stay as they are.
+- A teacher can always tap "Send without photo" (under the bot's request or in My lessons). The admin is notified.
+- The admin can move a lesson between Waiting for photo, Done and Cancelled (Lessons → tap the lesson). Done charges the balance, Cancelled or Waiting gives the charge back.
+- A photo sent to the bot when no lesson is waiting can be attached to a lesson saved without one; the balance is not charged again.
+- Every lesson and every change is posted to the photo channel, with or without a photo.
+

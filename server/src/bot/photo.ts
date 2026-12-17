@@ -1,10 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import type { Context } from 'grammy';
 import { InlineKeyboard } from 'grammy';
+import type { AuthUser, Lesson } from '@school/shared';
 import {
+  attachLatePhoto,
   confirmLessonWithPhoto,
+  getLesson,
+  lessonsMissingPhoto,
   pendingPhotosForTeacher,
   replaceLessonPhoto,
+  setLessonState,
+  skipLessonPhoto,
 } from '../services/lessons.js';
 import { findTeacherByTelegramId } from '../services/teachers.js';
 import { isAdmin } from '../config.js';
@@ -23,6 +29,29 @@ export function setAwaitingPhotoReplace(telegramId: string, lessonId: string) {
   putState(`replace:${telegramId}`, lessonId);
 }
 
+/** Who pressed a button or sent a photo: an admin, an approved teacher, or nobody we know. */
+async function botUser(from: NonNullable<Context['from']>): Promise<AuthUser | null> {
+  if (isAdmin(from.id)) {
+    return {
+      telegramId: String(from.id),
+      name: [from.first_name, from.last_name].filter(Boolean).join(' '),
+      username: from.username ?? '',
+      role: 'admin',
+    };
+  }
+  const teacher = await findTeacherByTelegramId(String(from.id));
+  if (!teacher?.active) return null;
+  return {
+    telegramId: String(from.id),
+    name: teacher.name,
+    username: teacher.username,
+    role: 'teacher',
+    teacherId: teacher.teacher_id,
+  };
+}
+
+const lessonButton = (lesson: Lesson) => `${lesson.student_name} · ${lesson.duration_min}m · ${prettyDate(lesson.lesson_date)}`;
+
 export async function handleIncomingPhoto(ctx: Context) {
   const from = ctx.from;
   if (!from) return;
@@ -35,23 +64,7 @@ export async function handleIncomingPhoto(ctx: Context) {
 
   const replaceId = takeState(`replace:${from.id}`);
   if (replaceId) {
-    const teacher = await findTeacherByTelegramId(String(from.id));
-    const user = isAdmin(from.id)
-      ? {
-          telegramId: String(from.id),
-          name: [from.first_name, from.last_name].filter(Boolean).join(' '),
-          username: from.username ?? '',
-          role: 'admin' as const,
-        }
-      : teacher
-        ? {
-            telegramId: String(from.id),
-            name: teacher.name,
-            username: teacher.username,
-            role: 'teacher' as const,
-            teacherId: teacher.teacher_id,
-          }
-        : null;
+    const user = await botUser(from);
     if (!user) {
       await ctx.reply('Access denied.');
       return;
@@ -74,7 +87,18 @@ export async function handleIncomingPhoto(ctx: Context) {
   const teacherId = teacher?.teacher_id;
   const pending = teacherId ? await pendingPhotosForTeacher(teacherId) : [];
   if (!pending.length) {
-    await ctx.reply('There is no lesson waiting for a photo. Open the Mini App to mark a lesson first.');
+    // Maybe a photo for a lesson that was counted without one.
+    const missing = teacherId ? lessonsMissingPhoto(teacherId) : [];
+    if (!missing.length) {
+      await ctx.reply('There is no lesson waiting for a photo. Open the Mini App to mark a lesson first.');
+      return;
+    }
+    const token = rememberFile(fileId);
+    const keyboard = new InlineKeyboard();
+    for (const lesson of missing) keyboard.text(lessonButton(lesson), `late:${lesson.lesson_id}:${token}`).row();
+    await ctx.reply('No lesson is waiting for a photo. Add it to a lesson that was saved without one?', {
+      reply_markup: keyboard,
+    });
     return;
   }
 
@@ -92,12 +116,7 @@ export async function handleIncomingPhoto(ctx: Context) {
   const keyboard = new InlineKeyboard();
   const token = rememberFile(fileId);
   for (const lesson of pending.slice(0, 10)) {
-    keyboard
-      .text(
-        `${lesson.student_name} · ${lesson.duration_min}m · ${prettyDate(lesson.lesson_date)}`,
-        `photo:${lesson.lesson_id}:${token}`,
-      )
-      .row();
+    keyboard.text(lessonButton(lesson), `photo:${lesson.lesson_id}:${token}`).row();
   }
   await ctx.reply('Which lesson is this photo for?', { reply_markup: keyboard });
 }
@@ -126,4 +145,98 @@ export async function handlePhotoChoice(ctx: Context, lessonId: string, token: s
   }
   await ctx.answerCallbackQuery({ text: 'Saved' });
   await ctx.editMessageText(`Lesson saved: ${confirmed.student_name}, ${confirmed.duration_min} min.`);
+}
+
+/** A photo sent after the lesson was counted without one (see handleIncomingPhoto). */
+export async function handleLatePhotoChoice(ctx: Context, lessonId: string, token: string) {
+  const user = ctx.from ? await botUser(ctx.from) : null;
+  if (!user) {
+    await ctx.answerCallbackQuery({ text: 'Access denied', show_alert: true });
+    return;
+  }
+  const fileId = takeState(`photo:${token}`);
+  if (!fileId) {
+    await ctx.answerCallbackQuery({ text: 'Photo expired, send it again' });
+    return;
+  }
+  try {
+    const lesson = await attachLatePhoto(lessonId, fileId, user);
+    await ctx.answerCallbackQuery({ text: 'Photo added' });
+    await ctx.editMessageText(`Photo added: ${lesson.student_name}, ${lesson.duration_min} min, ${prettyDate(lesson.lesson_date)}.`);
+  } catch (error) {
+    await ctx.answerCallbackQuery({
+      text: `Could not add the photo: ${error instanceof Error ? error.message : 'error'}`,
+      show_alert: true,
+    });
+  }
+}
+
+/** "Send without photo" under the bot's photo request. */
+export async function handleNoPhoto(ctx: Context, lessonId: string) {
+  const user = ctx.from ? await botUser(ctx.from) : null;
+  if (!user) {
+    await ctx.answerCallbackQuery({ text: 'Access denied', show_alert: true });
+    return;
+  }
+  let lesson: Lesson;
+  try {
+    lesson = await getLesson(lessonId);
+  } catch {
+    await ctx.answerCallbackQuery({ text: 'Lesson not found', show_alert: true });
+    return;
+  }
+  if (lesson.state !== 'pending_photo') {
+    await ctx.answerCallbackQuery({ text: lesson.state === 'done' ? 'This lesson is already saved' : 'This lesson was cancelled' });
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+    return;
+  }
+  try {
+    const saved = await skipLessonPhoto(lessonId, user);
+    await ctx.answerCallbackQuery({ text: 'Saved without photo' });
+    await ctx.editMessageText(`Lesson saved without photo: ${saved.student_name}, ${saved.duration_min} min, ${prettyDate(saved.lesson_date)}.`);
+  } catch (error) {
+    await ctx.answerCallbackQuery({
+      text: `Could not save: ${error instanceof Error ? error.message : 'error'}`,
+      show_alert: true,
+    });
+  }
+}
+
+const ADMIN_ACTION_RESULT = {
+  done: '✅ Marked done without photo',
+  cancel: '❌ Cancelled',
+} as const;
+
+/** Buttons under the admin's "No photo for N min" alert. */
+export async function handleAdminLessonAction(ctx: Context, action: 'done' | 'cancel', lessonId: string) {
+  const user = ctx.from ? await botUser(ctx.from) : null;
+  if (!user || user.role !== 'admin') {
+    await ctx.answerCallbackQuery({ text: 'Admins only', show_alert: true });
+    return;
+  }
+  const original = ctx.callbackQuery?.message && 'text' in ctx.callbackQuery.message ? ctx.callbackQuery.message.text ?? '' : '';
+  let lesson: Lesson;
+  try {
+    lesson = await getLesson(lessonId);
+  } catch {
+    await ctx.answerCallbackQuery({ text: 'Lesson not found', show_alert: true });
+    return;
+  }
+  if (lesson.state !== 'pending_photo') {
+    // Settled elsewhere (photo arrived, teacher or another admin acted): show how it ended.
+    const now = lesson.state === 'done' ? (lesson.photo_link ? '✅ Done, photo received' : '✅ Done') : '❌ Cancelled';
+    await ctx.answerCallbackQuery({ text: 'Already settled' });
+    await ctx.editMessageText(`${original}\n\n${now}`).catch(() => {});
+    return;
+  }
+  try {
+    await setLessonState(lessonId, action === 'done' ? 'done' : 'cancelled', user);
+    await ctx.answerCallbackQuery({ text: action === 'done' ? 'Marked done' : 'Cancelled' });
+    await ctx.editMessageText(`${original}\n\n${ADMIN_ACTION_RESULT[action]} by ${user.name}`);
+  } catch (error) {
+    await ctx.answerCallbackQuery({
+      text: `Failed: ${error instanceof Error ? error.message : 'error'}`,
+      show_alert: true,
+    });
+  }
 }

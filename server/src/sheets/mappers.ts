@@ -29,6 +29,7 @@ export function mapTeacher(row: Record<string, string>): Teacher {
     name: row.name,
     username: row.username,
     active: bool(row.active),
+    photo_required: true,
     created_at: row.created_at,
   };
 }
@@ -78,6 +79,7 @@ export function mapLesson(row: Record<string, string>): Lesson {
     admin_alerted: row.admin_alerted,
     cancelled_at: row.cancelled_at,
     cancelled_by: row.cancelled_by,
+    no_photo: '',
   };
 }
 
@@ -115,6 +117,7 @@ export function mapReport(row: Record<string, string>): BusinessReportRow {
     teacher_name: row.teacher_name,
     lessons_count: num(row.lessons_count),
     total_minutes: num(row.total_minutes),
+    no_photo_count: num(row.no_photo_count),
     generated_at: row.generated_at,
     trigger: row.trigger === 'manual' ? 'manual' : 'auto',
   };

@@ -21,6 +21,7 @@ export const BALANCE_REASONS = [
   'manual',
   'reset',
   'type_change',
+  'lesson_reopen',
 ] as const;
 export type BalanceReason = (typeof BALANCE_REASONS)[number];
 
@@ -30,8 +31,14 @@ export interface Teacher {
   name: string;
   username: string;
   active: boolean;
+  /** When false the teacher's lessons are counted right away, without waiting for a photo. */
+  photo_required: boolean;
   created_at: string;
 }
+
+/** Who decided a lesson goes without a photo. Empty: a photo was sent (or the lesson predates v5). */
+export const NO_PHOTO_BY = ['teacher', 'admin', 'not_required'] as const;
+export type NoPhotoBy = (typeof NO_PHOTO_BY)[number];
 
 export interface Student {
   student_id: string;
@@ -78,6 +85,12 @@ export interface Lesson {
   admin_alerted: string;
   cancelled_at: string;
   cancelled_by: string;
+  no_photo: NoPhotoBy | '';
+}
+
+/** Done without a photo, and no photo was added later. */
+export function lessonWithoutPhoto(lesson: Pick<Lesson, 'state' | 'no_photo' | 'photo_link'>): boolean {
+  return lesson.state === 'done' && !!lesson.no_photo && !lesson.photo_link;
 }
 
 export interface BalanceEntry {
@@ -109,6 +122,8 @@ export interface BusinessReportRow {
   teacher_name: string;
   lessons_count: number;
   total_minutes: number;
+  /** Of lessons_count, how many were counted without a photo. */
+  no_photo_count: number;
   generated_at: string;
   trigger: 'auto' | 'manual';
 }
@@ -219,6 +234,12 @@ export const topUpSchema = z.object({
 export const updateTeacherSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   active: z.boolean().optional(),
+  photo_required: z.boolean().optional(),
+});
+
+/** Admin moves a lesson between states (Waiting for photo, Done, Cancelled). */
+export const setLessonStateSchema = z.object({
+  state: z.enum(LESSON_STATES),
 });
 
 export const businessReportSchema = z.object({

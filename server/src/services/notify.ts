@@ -48,12 +48,17 @@ function webAppKeyboard() {
   return new InlineKeyboard().webApp('Open Mini App', config.webappUrl);
 }
 
-export async function notifyAdmins(text: string, extra?: { studentId?: string; path?: string; button?: string }) {
+export async function notifyAdmins(text: string, extra?: {
+  studentId?: string;
+  path?: string;
+  button?: string;
+  keyboard?: InlineKeyboard;
+}) {
   if (!api) return;
   const path = extra?.studentId ? `/admin/students/${extra.studentId}` : extra?.path;
-  const keyboard = path
+  const keyboard = extra?.keyboard ?? (path
     ? new InlineKeyboard().webApp(extra?.button ?? 'Open Mini App', `${config.webappUrl}${path}`)
-    : webAppKeyboard();
+    : webAppKeyboard());
   for (const adminId of config.adminIds) {
     try {
       await api.sendMessage(adminId, text, { reply_markup: keyboard });
@@ -93,11 +98,59 @@ export function lessonCaption(
   ].filter(Boolean).join('\n');
 }
 
+export function lessonLine(lesson: Lesson): string {
+  return `${lesson.student_name}, ${lesson.duration_min} min, ${prettyDate(lesson.lesson_date)}`;
+}
+
+/** Asks the teacher for a photo. The lesson can also be counted without one (button). */
 export async function requestLessonPhoto(telegramId: string, lesson: Lesson) {
+  const keyboard = new InlineKeyboard()
+    .text('Send without photo', `nophoto:${lesson.lesson_id}`)
+    .row()
+    .webApp('Open Mini App', config.webappUrl);
   await notifyTeacher(
     telegramId,
-    `Send a photo for:\n${lesson.student_name}, ${lesson.duration_min} min, ${prettyDate(lesson.lesson_date)}\n\nThis is the last step. The lesson will be counted only after the photo is received.`,
+    `Send a photo for:\n${lessonLine(lesson)}\n\nThis is the last step: the lesson is counted when the photo arrives.`
+      + '\nNo photo this time? Tap “Send without photo”.',
+    keyboard,
   );
+}
+
+/** "No photo for N min" alert, with buttons to settle the lesson right in the chat. */
+export async function alertAdminsNoPhoto(lesson: Lesson, minutes: number) {
+  const keyboard = new InlineKeyboard()
+    .text('✅ Done without photo', `adm:done:${lesson.lesson_id}`)
+    .text('❌ Cancel', `adm:cancel:${lesson.lesson_id}`);
+  await notifyAdmins(
+    `⚠️ No photo for ${minutes} min\n${lesson.teacher_name} · ${lesson.student_name} · ${prettyDate(lesson.lesson_date)}, ${lesson.duration_min} min`,
+    { keyboard },
+  );
+}
+
+/** Text post in the photo channel (the channel is a second copy of the lesson history). */
+export async function postToChannel(text: string): Promise<number | null> {
+  if (!api || !photoChannelId) return null;
+  try {
+    const sent = await api.sendMessage(photoChannelId, text);
+    return sent.message_id;
+  } catch (error) {
+    console.error('Failed to post to the photo channel', error);
+    return null;
+  }
+}
+
+/** Rewrites the lesson's channel post: a photo caption, or the text of a "no photo" post. */
+export async function editChannelPost(lesson: Lesson, text: string) {
+  if (!api || !photoChannelId || !lesson.photo_message_id) return;
+  try {
+    if (lesson.photo_file_id) {
+      await api.editMessageCaption(photoChannelId, Number(lesson.photo_message_id), { caption: text });
+    } else {
+      await api.editMessageText(photoChannelId, Number(lesson.photo_message_id), text);
+    }
+  } catch (error) {
+    console.error('Failed to edit the channel post', error);
+  }
 }
 
 export async function sendLessonAlerts(lesson: Lesson, student: Student, balanceAfter?: number) {

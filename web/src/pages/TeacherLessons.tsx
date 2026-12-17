@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { lessonWithoutPhoto } from '@school/shared';
 import { confirmAction, notifyError, notifySuccess } from '../feedback';
 import { Cell, EmptyState, ErrorBox, MonthPicker, PageHeader, Section, SkeletonList, currentMonth } from '../ui';
 import {
@@ -75,6 +76,24 @@ export function TeacherLessons() {
     }
   }
 
+  async function skipPhoto(lesson: LessonView) {
+    const ok = await confirmAction('Save this lesson without a photo? It will be counted now and the admin will be notified.');
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await api.post(`/api/teacher/lessons/${lesson.lesson_id}/skip-photo`);
+      setEditing(null);
+      notifySuccess('Lesson saved without photo');
+      await load();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed';
+      setError(message);
+      notifyError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function save(values: LessonEditValues) {
     if (!editing) return;
     setBusy(true);
@@ -113,7 +132,12 @@ export function TeacherLessons() {
                 key={l.lesson_id}
                 before={<LessonStateIcon state={l.state} />}
                 title={l.student_name}
-                subtitle={[`${l.duration_min} min`, lessonStateLabel(l.state), l.comment].filter(Boolean).join(' · ')}
+                subtitle={[
+                  `${l.duration_min} min`,
+                  lessonStateLabel(l.state),
+                  lessonWithoutPhoto(l) && 'no photo',
+                  l.comment,
+                ].filter(Boolean).join(' · ')}
                 after={timer && <span className="badge num">{timer}</span>}
                 chevron={editable}
                 dimmed={l.state === 'cancelled'}
@@ -134,6 +158,7 @@ export function TeacherLessons() {
         onClose={() => setEditing(null)}
         onSave={(v) => void save(v)}
         onCancelLesson={() => editing && void cancel(editing)}
+        onSkipPhoto={() => editing && void skipPhoto(editing)}
       />
     </>
   );

@@ -118,12 +118,34 @@ export function initials(name: string) {
   return ((parts[0]?.[0] ?? '?') + (parts[1]?.[0] ?? '')).toUpperCase();
 }
 
-export function Avatar({ name, seed, size }: { name: string; seed?: string; size?: 'lg' }) {
+export function Avatar({ name, seed, size, src }: { name: string; seed?: string; size?: 'lg'; src?: string }) {
   const [a1, a2] = AVATAR_COLORS[hash(seed ?? name) % AVATAR_COLORS.length];
   return (
     <div className={`avatar ${size ?? ''}`} style={{ ['--a1' as string]: a1, ['--a2' as string]: a2 }}>
-      {initials(name)}
+      {src ? <img src={src} alt="" /> : initials(name)}
     </div>
+  );
+}
+
+/** iOS-style on/off switch. */
+export function Switch({ checked, onChange, disabled, label }: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`switch ${checked ? 'on' : ''}`}
+      disabled={disabled}
+      onClick={(e) => { e.stopPropagation(); haptic('select'); onChange(!checked); }}
+    >
+      <span className="switch-knob" />
+    </button>
   );
 }
 

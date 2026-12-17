@@ -32,8 +32,12 @@ export function fakeTelegram() {
       calls.push({ method: 'sendMessage', chatId: String(chatId), text });
       return { message_id: ++nextMessageId };
     },
-    editMessageCaption: async (chatId: string) => {
-      calls.push({ method: 'editMessageCaption', chatId: String(chatId) });
+    editMessageCaption: async (chatId: string, messageId: number) => {
+      calls.push({ method: 'editMessageCaption', chatId: String(chatId), messageId });
+      return true;
+    },
+    editMessageText: async (chatId: string, messageId: number, text: string) => {
+      calls.push({ method: 'editMessageText', chatId: String(chatId), messageId, text });
       return true;
     },
     sendDocument: async (chatId: string) => {
@@ -92,6 +96,17 @@ export async function makeStudent(teacherId: string, opts: {
 }
 
 /** Creates a lesson and confirms it with a photo (state: done). */
+export async function pendingLesson(user: AuthUser, studentId: string, durationMin = 60) {
+  seq++;
+  return createLesson({
+    client_id: `pending-${seq}-${Date.now()}`,
+    student_id: studentId,
+    duration_min: durationMin,
+    lesson_date: todayYmd(),
+    comment: '',
+  }, user);
+}
+
 export async function doneLesson(user: AuthUser, studentId: string, lessonDate = todayYmd(), durationMin = 60) {
   seq++;
   const lesson = await createLesson({

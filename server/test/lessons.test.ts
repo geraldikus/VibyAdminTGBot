@@ -158,7 +158,7 @@ describe('processPhotoReminders', () => {
 
     const toTeacher = tg.calls.filter((c) => c.chatId === teacher.telegram_id && c.text?.startsWith('Send a photo'));
     // Other pending lessons from earlier tests in this file get their own alerts; count only ours.
-    const toAdmin = tg.calls.filter((c) => c.chatId === '1' && c.text?.startsWith('No photo') && c.text.includes('Reminder Student'));
+    const toAdmin = tg.calls.filter((c) => c.chatId === '1' && c.text?.startsWith('⚠️ No photo') && c.text.includes('Reminder Student'));
     expect(toTeacher.length).toBe(1);
     expect(toAdmin.length).toBe(1);
   });

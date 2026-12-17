@@ -13,7 +13,14 @@ import {
 } from '../services/notify.js';
 import { EDITABLE_SETTING_KEYS, getSettings, updateSettings } from '../services/settings.js';
 import { EDITABLE_SETTING_LIMITS, type EditableSettingKey } from '@school/shared';
-import { handleIncomingPhoto, handlePhotoChoice, setAwaitingPhotoReplace } from './photo.js';
+import {
+  handleAdminLessonAction,
+  handleIncomingPhoto,
+  handleLatePhotoChoice,
+  handleNoPhoto,
+  handlePhotoChoice,
+  setAwaitingPhotoReplace,
+} from './photo.js';
 
 export function createBot() {
   if (!config.botToken) {
@@ -150,6 +157,18 @@ export function createBot() {
 
   bot.callbackQuery(/^photo:([^:]+):(.+)$/, async (ctx) => {
     await handlePhotoChoice(ctx, ctx.match![1], ctx.match![2]);
+  });
+
+  bot.callbackQuery(/^late:([^:]+):(.+)$/, async (ctx) => {
+    await handleLatePhotoChoice(ctx, ctx.match![1], ctx.match![2]);
+  });
+
+  bot.callbackQuery(/^nophoto:(.+)$/, async (ctx) => {
+    await handleNoPhoto(ctx, ctx.match![1]);
+  });
+
+  bot.callbackQuery(/^adm:(done|cancel):(.+)$/, async (ctx) => {
+    await handleAdminLessonAction(ctx, ctx.match![1] as 'done' | 'cancel', ctx.match![2]);
   });
 
   bot.callbackQuery(/^replace_photo:(.+)$/, async (ctx) => {

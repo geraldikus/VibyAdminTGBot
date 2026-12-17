@@ -8,7 +8,7 @@ import {
   Avatar, BalancePill, BottomSheet, Cell, Chip, ErrorBox, IconTile, MonthPicker, Section, Segmented, SkeletonList, StatusBadge,
   currentMonth, dayLabel, lessonsWord, parseAmount, todayYmd,
 } from '../ui';
-import { LessonStateIcon, lessonStateLabel } from '../lessonUi';
+import { LessonPhotoTag, LessonStateIcon, lessonStateLabel } from '../lessonUi';
 
 const REASON_LABEL: Record<string, string> = {
   top_up: 'Top-up',
@@ -16,9 +16,10 @@ const REASON_LABEL: Record<string, string> = {
   lesson_cancel: 'Lesson cancelled',
   lesson_moved: 'Lesson moved',
   lesson_edit: 'Lesson duration changed',
-  manual: 'Manual',
+  manual: 'Correction',
   reset: 'Reset to 0',
   type_change: 'Switched to business',
+  lesson_reopen: 'Lesson back to waiting for photo',
 };
 
 type MonthSummary = { month: string; lessons: number; minutes: number };
@@ -35,7 +36,8 @@ export function AdminStudent() {
   const [summary, setSummary] = useState<MonthSummary | null>(null);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [custom, setCustom] = useState('');
-  const [negative, setNegative] = useState(false);
+  const [correctOpen, setCorrectOpen] = useState(false);
+  const [target, setTarget] = useState('');
   const [tab, setTab] = useState<'lessons' | 'balance'>('lessons');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,8 +105,30 @@ export function AdminStudent() {
       await load();
       setTopUpOpen(false);
       setCustom('');
-      setNegative(false);
       notifySuccess(`Balance: ${formatBalance(res.student.balance)}`);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed';
+      setError(message);
+      notifyError(message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function correct(amount: number) {
+    if (!student || busy || !amount) return;
+    const after = Math.round((student.balance + amount) * 1e6) / 1e6;
+    const ok = await confirmAction(
+      `Change ${student.name}’s lessons left from ${formatBalance(student.balance)} to ${formatBalance(after)}? The change is posted to the channel.`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await api.post<{ student: Student }>(`/api/admin/students/${student.student_id}/balance/correct`, { amount });
+      await load();
+      setCorrectOpen(false);
+      setTarget('');
+      notifySuccess(`Lessons left: ${formatBalance(res.student.balance)}`);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed';
       setError(message);
@@ -160,8 +184,11 @@ export function AdminStudent() {
   const isSub = student.type === 'subscription';
   const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const monthCount = summary?.lessons ?? 0;
-  const customAmount = parseAmount(custom) * (negative ? -1 : 1);
-  const customValid = Number.isFinite(customAmount) && customAmount !== 0;
+  const customAmount = parseAmount(custom);
+  const customValid = Number.isFinite(customAmount) && customAmount > 0;
+  const targetValue = parseAmount(target);
+  const targetChange = Number.isFinite(targetValue) ? Math.round((targetValue - student.balance) * 1e6) / 1e6 : NaN;
+  const targetValid = Number.isFinite(targetChange) && targetChange !== 0;
 
   return (
     <>
@@ -184,6 +211,7 @@ export function AdminStudent() {
             after={<b className="num" style={{ color: 'var(--text)', fontSize: 17 }}>{formatBalance(student.balance)}</b>}
           />
           <Cell tone="accent" title="Top up balance" onClick={() => setTopUpOpen(true)} chevron />
+          <Cell tone="accent" title="Correct lessons left" onClick={() => setCorrectOpen(true)} chevron />
           {student.balance !== 0 && (
             <Cell tone="destructive" title="Reset balance to 0" onClick={() => void resetToZero()} />
           )}
@@ -244,7 +272,7 @@ export function AdminStudent() {
       {!isSub && (
         <>
           <MonthPicker month={month} onChange={changeMonth} />
-          <Section footer="The monthly report for business clients is sent on the 1st and counts lessons with a photo (done).">
+          <Section footer="The monthly report for business clients is sent on the 1st and counts done lessons, with or without a photo.">
             <Cell
               before={<IconTile name="lessons" color="var(--c-blue)" />}
               title={`${monthCount} ${monthCount === 1 ? 'lesson' : 'lessons'} ${month === currentMonth() ? 'this month' : `in ${monthLabel}`}`}
@@ -257,7 +285,7 @@ export function AdminStudent() {
                 title={`${dayLabel(l.lesson_date)} · ${l.duration_min} min`}
                 subtitle={[lessonStateLabel(l.state), l.teacher_name].join(' · ')}
                 dimmed={l.state === 'cancelled'}
-                after={l.photo_link ? <a href={l.photo_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Photo</a> : undefined}
+                after={<LessonPhotoTag lesson={l} />}
               />
             ))}
             {!lessons.length && <Cell title={<span className="muted">No lessons in {monthLabel}</span>} />}
@@ -284,7 +312,7 @@ export function AdminStudent() {
                 l.state === 'done' && l.charged ? `−${lessonsWord(l.charged)}` : '',
               ].filter(Boolean).join(' · ')}
               dimmed={l.state === 'cancelled'}
-              after={l.photo_link ? <a href={l.photo_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Photo</a> : undefined}
+              after={<LessonPhotoTag lesson={l} />}
             />
           ))}
           {!lessons.length && <Cell title={<span className="muted">No lessons yet</span>} />}
@@ -323,15 +351,36 @@ export function AdminStudent() {
           {[4, 8, 12].map((n) => <Chip key={n} disabled={busy} onClick={() => void topUp(n)}>+{n}</Chip>)}
         </div>
         <label>Other amount (lessons, can be fractional, e.g. 0.5)</label>
-        <div className="btn-row amount">
-          <button className="btn secondary" style={{ padding: 0, fontSize: 20 }} aria-label="Toggle add or subtract"
-            onClick={() => setNegative(!negative)}>{negative ? '−' : '+'}</button>
+        <div className="btn-row tight">
           <input inputMode="decimal" value={custom} placeholder="e.g. 6 or 0.5" onChange={(e) => setCustom(e.target.value)} />
-          <button className="btn" style={{ width: 'auto' }} disabled={busy || !customValid} onClick={() => void topUp(customAmount)}>Apply</button>
+          <button className="btn" style={{ width: 'auto' }} disabled={busy || !customValid} onClick={() => void topUp(customAmount)}>Add</button>
         </div>
         <p className="small" style={{ marginTop: 12 }}>
-          Current balance: {formatBalance(student.balance)}. Tap +/− to add or subtract. A positive top-up clears the red status.
+          Current balance: {formatBalance(student.balance)}. A top-up is a payment and clears the red status.
+          To fix a wrong number, use “Correct lessons left”.
         </p>
+      </BottomSheet>
+
+      <BottomSheet open={correctOpen} title="Correct lessons left" onClose={() => setCorrectOpen(false)}>
+        <p className="small" style={{ marginBottom: 12 }}>
+          Now: <b>{formatBalance(student.balance)}</b>. Use this to fix a wrong number (e.g. the teacher entered one lesson too many).
+          It is not a payment. The change is posted to the channel.
+        </p>
+        <div className="chip-grid">
+          {[-1, -0.5, 0.5, 1].map((n) => (
+            <Chip key={n} disabled={busy} onClick={() => void correct(n)}>{n > 0 ? '+' : '−'}{formatBalance(Math.abs(n))}</Chip>
+          ))}
+        </div>
+        <label>Or set the exact number of lessons left</label>
+        <div className="btn-row tight">
+          <input inputMode="decimal" value={target} placeholder={formatBalance(student.balance)} onChange={(e) => setTarget(e.target.value)} />
+          <button className="btn" style={{ width: 'auto' }} disabled={busy || !targetValid} onClick={() => void correct(targetChange)}>Set</button>
+        </div>
+        {targetValid && (
+          <p className="small" style={{ marginTop: 12 }}>
+            {formatBalance(student.balance)} → {formatBalance(targetValue)} ({targetChange > 0 ? '+' : '−'}{formatBalance(Math.abs(targetChange))})
+          </p>
+        )}
       </BottomSheet>
     </>
   );

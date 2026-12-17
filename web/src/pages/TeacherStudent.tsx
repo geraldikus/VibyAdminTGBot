@@ -12,7 +12,7 @@ import {
 
 const PRESETS = [30, 45, 60, 90, 120];
 
-export function TeacherStudent({ settings }: { settings: AppSettings }) {
+export function TeacherStudent({ settings, photoRequired }: { settings: AppSettings; photoRequired: boolean }) {
   const { id } = useParams();
   const [student, setStudent] = useState<Student | null>(null);
   const [duration, setDuration] = useState(60);
@@ -133,7 +133,13 @@ export function TeacherStudent({ settings }: { settings: AppSettings }) {
           )}
       </Section>
 
-      <Section title="Details" padded footer="The bot will ask for a photo. The lesson counts only after the photo is sent.">
+      <Section
+        title="Details"
+        padded
+        footer={photoRequired
+          ? 'The bot will ask for a photo. The lesson counts when the photo arrives, or when you tap “Send without photo”.'
+          : 'The lesson is counted right away, no photo needed.'}
+      >
         <div className="form-fields">
           <label>Lesson date</label>
           <input type="date" value={date} min={minDateYmd(settings.backdate_days)} max={todayYmd()}

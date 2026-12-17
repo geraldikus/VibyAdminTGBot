@@ -30,6 +30,7 @@ type TelegramWebApp = {
     notificationOccurred: (type: string) => void;
     selectionChanged?: () => void;
   };
+  openTelegramLink?: (url: string) => void;
   showAlert?: (message: string, callback?: () => void) => void;
   showConfirm?: (message: string, callback?: (ok: boolean) => void) => void;
   BackButton: { show: () => void; hide: () => void; onClick: (cb: () => void) => void; offClick: (cb: () => void) => void };
@@ -74,6 +75,13 @@ export function initTelegram() {
 
 export function getInitData(): string {
   return tg()?.initData ?? '';
+}
+
+/** t.me links open inside Telegram; in a browser they open in a new tab. */
+export function openTelegramLink(url: string) {
+  const app = tg();
+  if (inTelegram() && app?.openTelegramLink) app.openTelegramLink(url);
+  else window.open(url, '_blank', 'noopener');
 }
 
 export function closeApp() {

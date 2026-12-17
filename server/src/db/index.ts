@@ -173,6 +173,13 @@ const MIGRATIONS: string[] = [
   UPDATE lessons SET charged = 1
   WHERE state = 'done' AND (balance_after <> '' OR student_type = 'subscription');
   `,
+  // v5: photos are optional. An admin can turn the photo off per teacher; a teacher or admin
+  // can count a lesson without one. no_photo keeps who decided ('teacher', 'admin', 'not_required').
+  `
+  ALTER TABLE teachers ADD COLUMN photo_required INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE lessons ADD COLUMN no_photo TEXT NOT NULL DEFAULT '';
+  ALTER TABLE business_reports ADD COLUMN no_photo_count INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate() {

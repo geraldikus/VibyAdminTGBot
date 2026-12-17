@@ -44,22 +44,24 @@ a small database on top of Sheets.
 ## The solution
 
 - **SQLite as the source of truth.** Every operation that touches money (charging, refunding, moving a lesson to another student) runs in one transaction and re-checks the state inside it, so retries and double taps are harmless.
-- **Telegram as the interface.** Teachers mark a lesson in the Mini App, the bot asks for a photo, the photo goes to a private channel, and only then is the lesson counted.
+- **Telegram as the interface.** Teachers mark a lesson in the Mini App, the bot asks for a photo, the photo goes to a private channel, and only then is the lesson counted. The photo can be skipped ("Send without photo"), or turned off per teacher by the admin; every lesson and every later change is still posted to the channel, which doubles as a second copy of the history.
 - **Google Sheets as an optional, read-only mirror** for people who like spreadsheets. The bot never reads it back.
 
 ## Features
 
 **For teachers**
 - See their students with a remaining-lessons badge; the most urgent first.
-- Mark a lesson in two taps (native Telegram main button), then send the photo to the bot.
+- Mark a lesson in two taps (native Telegram main button), then send the photo to the bot, or tap "Send without photo". A photo sent later is attached to the lesson.
 - Edit or cancel within a short window; add their own students.
 - Mark a subscription as finished: the student goes to "Not paid" even if a fraction of a lesson is left.
 
 **For the admin**
 - Dashboard with tappable counters: unpaid, waiting for payment, balance ≤ 0, lessons without a photo.
-- Student cards: status, lesson length, top-ups (fractional and negative too), reset of a leftover balance, full lesson and balance history; for business clients, lessons per month with a month picker.
+- Student cards: status, lesson length, top-ups (fractional too), correction of lessons left (±, or set an exact number; posted to the channel), reset of a leftover balance, full lesson and balance history; for business clients, lessons per month with a month picker.
 - Lessons by day with a month filter and pagination; edit, move or cancel with a bottom sheet.
-- Approve teachers, monthly business-client report, one-tap Excel backup to the chat.
+- Teacher cards: Telegram profile (photo, name, @username, bio), active switch, "Photo required" switch (on by default), numbers for the month.
+- Move any lesson between Waiting for photo, Done and Cancelled; the balance and the channel follow. The "no photo" alert has Done / Cancel buttons right in the chat.
+- Approve teachers, monthly business-client report (with lessons counted without photo), one-tap Excel backup to the chat.
 - Settings screen: reminder timings, edit window, how far back lessons can be marked.
 
 **Automation**
@@ -137,13 +139,14 @@ regardless of the sheet locale and checking that every balance equals the sum of
 npm test
 ```
 
-79 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
+94 [Vitest](https://vitest.dev) tests in [`server/test`](server/test), each file on its own temporary database with a fake Telegram API:
 
 - the same `client_id` twice → one lesson;
 - two simultaneous photo confirmations → one charge, duplicate post deleted;
 - repeated cancellation → one refund; moving a lesson → balances shift once;
 - charging by duration: per-student lesson length, three 20-minute lessons of 60 use up exactly one, edits and moves give back exactly what was taken;
 - overlapping reminder runs → one message;
+- lessons without photo: teacher skip, photo turned off per teacher, admin moves between states (balance equals the log after every move), a late photo attaches without a second charge;
 - payment reminder: due after N calendar days, repeats every N days, stops when the status changes, off at 0;
 - switching a student between subscription and business keeps balance, status and the balance log consistent;
 - business report rebuilt → no duplicates, late lessons counted in their month;

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { BalanceReason, Status, Student } from '@school/shared';
-import { roundBalance } from '@school/shared';
+import { STATUS_EMOJI, formatBalance, roundBalance } from '@school/shared';
 import { nowIso } from '../time.js';
 import { db, tx } from '../db/index.js';
 import { findStudentRow } from '../db/rows.js';
 import { httpError } from '../errors.js';
 import { writeAudit } from './audit.js';
+import { postToChannel } from './notify.js';
 
 /**
  * Subscription students go red when the balance runs out. They go back to green when a top-up
@@ -105,6 +106,38 @@ export async function topUpBalance(studentId: string, amount: number, by: string
     });
     return student;
   });
+}
+
+/**
+ * Admin fixes "lessons left" (e.g. the teacher entered 8 instead of 7). Logged as 'manual',
+ * so it is told apart from a payment, and posted to the photo channel, the second copy of history.
+ */
+export async function correctBalance(studentId: string, amount: number, by: string): Promise<Student> {
+  const { before, student } = tx(() => {
+    const current = findStudentRow(studentId);
+    if (!current) throw httpError('Student not found', 404);
+    if (current.type === 'business') throw httpError('Business students have no balance', 400);
+    const res = applyBalanceChangeSync({ studentId, change: amount, reason: 'manual', by });
+    writeAudit({
+      entity: 'student',
+      entity_id: studentId,
+      field: 'balance',
+      old_value: String(current.balance),
+      new_value: String(res.student.balance),
+      by,
+    });
+    return { before: current, student: res.student };
+  });
+  const change = roundBalance(student.balance - before.balance);
+  await postToChannel([
+    '✏️ LESSONS LEFT CORRECTED',
+    `Student: ${student.name}`,
+    `Teacher: ${student.teacher_name}`,
+    `Lessons left: ${formatBalance(before.balance)} → ${formatBalance(student.balance)} (${change > 0 ? '+' : '−'}${formatBalance(Math.abs(change))})`,
+    `Status: ${STATUS_EMOJI[student.status]} ${student.status}`,
+    `By: ${by}`,
+  ].join('\n'));
+  return student;
 }
 
 /** Admin clears what is left on the balance (e.g. 0.23 of a lesson after the subscription ended). */
